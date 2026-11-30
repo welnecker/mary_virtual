@@ -78,8 +78,9 @@ def analyze_user_understanding(
         + (str(permanent_memory or "").strip() or "(não informado)")
         + "\n\nCONTEXTO FÍSICO ESTÁVEL\n"
         + (str(physical_memory or "").strip() or "(não informado)")
-        + "\n\nDESCRIÇÃO INICIAL DA CENA\n"
-        + (str(initial_description or "").strip() or "(não informada)")
+        + ("\n\nMEMÓRIA CONTEXTUAL DA LINHA ATUAL\n"
+           + str(initial_description or "").strip()
+           if str(initial_description or "").strip() else "")
         + "\n\nREGRA DE REVELAÇÃO DA LINHA ATUAL\n"
         + (str(revelation_policy or "").strip() or "(sem restrição autoral específica)")
         + "\n\nINTERLOCUTOR ATIVO\n"
@@ -105,16 +106,16 @@ def analyze_user_understanding(
         "3. CONTEXTO RECENTE REAL: eventos já vividos neste capítulo; não antecipe acontecimentos.\n"
         "4. MEMÓRIA PERMANENTE-GLOBAL: fatos estáveis sobre identidade e relacionamentos.\n"
         "5. MEMÓRIA FÍSICA-GLOBAL: características estáveis.\n"
-        "6. DESCRIÇÃO INICIAL DA CENA: pano de fundo e acontecimentos futuros, nunca autoridade para mudar personagens ou local da linha ativa.\n"
+        "6. MEMÓRIA CONTEXTUAL DA LINHA ATUAL: fatos e conhecimentos pertinentes, sem obrigação de verbalização, nunca autoridade para mudar personagens ou local da linha ativa.\n"
         "7. FATOS/DECISÕES RECENTES DO USUÁRIO: fatos comprovados compatíveis com o presente.\n"
-        "Se a descrição inicial mencionar pessoa ou evento posterior, NÃO interprete como presente antes de haver evidência na memória instantânea ou na entrada explícita compatível do usuário.\n"
+        "Se a memória contextual mencionar pessoa ou evento posterior, NÃO interprete como presente antes de haver evidência na memória instantânea ou na entrada explícita compatível do usuário.\n"
         "Se a identidade do interlocutor não estiver explicitada, use o personagem presente mais compatível com a ação da memória local e o histórico; não atribua ao personagem de evento futuro.\n"
         "Se uma fala anterior de Mary contradizer qualquer fonte autoritativa acima, trate a fala anterior como erro de continuidade. "
         "Não a transforme em fato consolidado e não a use para reinterpretar a realidade.\n"
         + "\nTAREFA\n"
         "Compreenda a ENTRADA ATUAL do usuário à luz do passado e do presente já estabelecidos. "
         "A entrada pode ter DIREÇÃO/ENCENAÇÃO e FALA VERBAL. Preserve a distinção: não transforme encenação em fala, mas também não descarte fatos, ações, decisões ou condições explicitamente estabelecidos na direção autoral do usuário. "
-        "A REGRA DE REVELAÇÃO DA LINHA ATUAL limita o que Mary pode verbalizar agora, mesmo quando a DESCRIÇÃO INICIAL DA CENA contém fatos completos que Mary conhece. "
+        "A REGRA DE REVELAÇÃO DA LINHA ATUAL limita o que Mary pode verbalizar agora, mesmo quando a MEMÓRIA CONTEXTUAL DA LINHA ATUAL contém fatos completos que Mary conhece. "
         "Conhecimento de Mary não equivale a autorização de revelação. "
         "Se o usuário pedir diretamente um fato marcado como NÃO PODE, NÃO transforme isso em obrigação de revelar o conteúdo reservado. "
         "A obrigação deve indicar somente a demanda de reconhecimento ou resposta à pergunta dentro da regra de revelação, sem revelar conteúdo reservado e sem prescrever a atitude ou a fala de Mary. "

@@ -492,12 +492,7 @@ def load_direct_script_rows(
         (_clean(item.get("physical_memory")) for item in rows if _clean(item.get("physical_memory"))),
         "",
     )
-    # Mesmo fallback de cena do roteiro principal, aplicado apenas às linhas
-    # do roteiro selecionado (inclusive CelularN e RecebidoN).
-    scene_description = next(
-        (_clean(item.get("initial_description")) for item in rows if _clean(item.get("initial_description"))),
-        "",
-    )
+    # DESCRIÇÃO INICIAL-CENA é exclusivamente local, sem herança.
     # Apenas a PRIMEIRA linha pode oferecer um padrão geral do capítulo.
     # A primeira orientação encontrada em uma linha posterior é local e não
     # pode contaminar linhas anteriores nem outros momentos do roteiro.
@@ -506,8 +501,7 @@ def load_direct_script_rows(
     for item in rows:
         item["permanent_memory"] = permanent_memory_global
         item["physical_memory"] = physical_memory_global
-        if not _clean(item.get("initial_description")):
-            item["initial_description"] = scene_description
+        item["initial_description"] = _clean(item.get("initial_description"))
         # A orientação específica da linha prevalece; a primeira instrução
         # disponível no capítulo é apenas fallback para linhas não preenchidas.
         # Isso permite que a mesma personagem seja contrariada por causas
@@ -884,12 +878,14 @@ def build_direct_writer_prompt(
         + (_clean(row.get("permanent_memory")) or "(não informado)")
         + "\n\nMEMÓRIA FÍSICA DE MARY\n"
         + (_clean(row.get("physical_memory")) or "(não informada)")
-        + "\n\nDESCRIÇÃO DA CENA\n"
-        + (_clean(row.get("initial_description")) or "(não informada)")
+        + ("\n\nMEMÓRIA CONTEXTUAL DA LINHA ATUAL\n"
+           + _clean(row.get("initial_description"))
+           + "\nUse estes fatos e conhecimentos seletivamente, sem obrigação de verbalizá-los ou transformá-los em ações. Preserve os fatos estabelecidos; não invente circunstâncias relevantes do passado."
+           if _clean(row.get("initial_description")) else "")
         + "\n\nREGRA DE REVELAÇÃO DA LINHA ATUAL\n"
         + (_clean(row.get("revelation_policy")) or "(sem restrição autoral específica)")
-        + "\n\nIMPORTANTE SOBRE A DESCRIÇÃO DA CENA\n"
-        "A DESCRIÇÃO DA CENA pode conter toda a verdade que Mary conhece. "
+        + "\n\nIMPORTANTE SOBRE REVELAÇÃO\n"
+        "A memória contextual pode conter fatos que Mary conhece. "
         "Conhecer um fato NÃO significa estar autorizada a verbalizá-lo agora. "
         "A REGRA DE REVELAÇÃO DA LINHA ATUAL define a fronteira do que pode ou não pode ser dito neste turno. "
         "Se o usuário perguntar diretamente por algo marcado como NÃO PODE, Mary deve reagir à pergunta sem mentir, sem inventar e sem revelar o conteúdo reservado; "
