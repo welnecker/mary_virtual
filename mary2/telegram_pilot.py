@@ -114,6 +114,17 @@ _OUTGOING_CALL = re.compile(
     r"\b(?:chamada|ligação)(?:\s+de\s+voz)?(?:\s+(?:pelo|via|no)\s+Telegram)?"
     r"\s+(?:para|pro|pra|ao|à)\s+(?-i:([A-ZÀ-Ý][a-zà-ÿ'’-]{1,39}))\b", re.I
 )
+# Em mensagens, o canal pode aparecer antes ou depois do interlocutor.
+# Preserve a capitalização dos nomes para não capturar palavras da frase.
+_MESSAGE_NAME = r"(?-i:([A-ZÀ-Ý][a-zà-ÿ'’-]{1,39}(?:[ \t]+[A-ZÀ-Ý][a-zà-ÿ'’-]{1,39})?))\b"
+_MESSAGE_CHANNEL = r"(?:\s+(?:pelo|via|no)\s+Telegram)?"
+_MESSAGE_PATTERNS = [
+    re.compile(r"\b(?:mensagem|mensagens|chamada|ligação)" + _MESSAGE_CHANNEL
+               + r"\s+(?:do|da|de)\s+(?!(?:voz|texto|vídeo|video|telegram|mary)\b)"
+               + _MESSAGE_NAME, re.I),
+    re.compile(r"\b(?:enviar|envia|enviou|mandar|manda|mandou)\s+(?:uma?\s+)?(?:mensagem|recado)"
+               + _MESSAGE_CHANNEL + r"\s+(?:para|pro|pra|ao|à)\s+" + _MESSAGE_NAME, re.I),
+]
 _CALL_PATTERNS = [
     re.compile(r"\b(?:ligar|telefonar|chamar|mandar\s+(?:mensagem|um\s+recado))\s+(?:para|pro|pra|ao|à)\s+" + _NAME, re.I),
     re.compile(r"\b(?:conversar|falar|dialogar)\s+(?:com|co|c[oa])\s+" + _NAME, re.I),
@@ -138,8 +149,8 @@ def extract_call_interlocutor(row: dict, mary_speech: str = "") -> str:
         # A autoria da linha mãe é a referência primária. A fala gerada
         # pode empregar apelidos como "Doni" para o nome canônico "Donisete".
         str((row or {}).get("speech_guide") or ""),
-        str(mary_speech or ""),
         str((row or {}).get("action_guide") or ""),
+        str(mary_speech or ""),
         str((row or {}).get("thought_guide") or ""),
         str((row or {}).get("interlocutor_direction") or ""),
     ]
@@ -148,7 +159,7 @@ def extract_call_interlocutor(row: dict, mary_speech: str = "") -> str:
             outgoing = _OUTGOING_CALL.search(field)
             if outgoing:
                 return outgoing.group(1)
-        for pattern in _CALL_PATTERNS:
+        for pattern in [*_MESSAGE_PATTERNS, *_CALL_PATTERNS]:
             found = pattern.search(field)
             if found:
                 name = found.group(1).strip(" .,!?:;-")
