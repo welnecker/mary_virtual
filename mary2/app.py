@@ -77,6 +77,7 @@ from direct_script import (
     ensure_direct_state,
     extract_direct_character_name,
     hurt_loop_max_interactions,
+    resolve_hurt_loop_row,
     is_automatic_direct_row,
     is_blocked_direct_row,
     is_direct_thought_disabled,
@@ -3106,7 +3107,7 @@ if user_text:
                     ("initial_description", "origin_initial_description"),
                 ):
                     understanding_row[context_key] = str(
-                        understanding_row.get(context_key) or loop_snapshot.get(saved_key, "") or ""
+                        loop_snapshot.get(saved_key, "") or ""
                     )
                 if direct_rows:
                     understanding_row["permanent_memory"] = direct_rows[0].get("permanent_memory", "")
@@ -3287,6 +3288,11 @@ if user_text:
                     # não a todos os participantes da cena. Preserva o legado
                     # quando a autoria da fala atual for incerta.
                     speaker = str(assessment.get("speaker", "") or "").strip()
+                    # Fallback apenas para fala direta sem atribuição explícita a terceiro.
+                    if not speaker and user_spoke and not scene_direction and not re.search(r"(?m)^\s*[^:\n]{1,60}:", dialogue_text):
+                        speaker = str(temporary_character.get("name") or scene_for_director.get("user_role") or "").strip()
+                        if speaker:
+                            assessment["speaker"] = speaker
                     if speaker:
                         speaker_key = speaker.casefold()
                         active_key = str(emotion.get("active_speaker", "") or "").casefold()
@@ -3339,10 +3345,12 @@ if user_text:
             if not isinstance(loop, dict) or loop.get("chapter_id") != chapter_emotion_id:
                 loop = {"chapter_id": chapter_emotion_id, "active": False, "attempts": 0}
             loop_row = dict(direct_row.get("_emotional_loop_row") or {})
+            loop_just_activated = False
             if (not loop.get("active") and loop_row
                     and (assessment.get("violation") is True
                          or assessment.get("frustration") is True
                          or assessment.get("rejected") is True)):
+                loop_just_activated = True
                 loop.update({"active": True, "attempts": 0,
                              "max_attempts": hurt_loop_max_interactions(loop_row),
                              "speaker": str(emotion.get("active_speaker", "") or ""),
@@ -3352,23 +3360,8 @@ if user_text:
                              "origin_instant_memory": str(authored_trigger_row.get("instant_memory", "") or ""),
                              "origin_revelation_policy": str(authored_trigger_row.get("revelation_policy", "") or ""),
                              "origin_initial_description": str(authored_trigger_row.get("initial_description", "") or "")})
-                # Ao contrariar a missão da linha atual, sua resposta é o fato
-                # real ocorrido; o cursor retorna à linha seguinte após reparação.
-                advanced_from_previous = bool(
-                    (direct_registration.get("state_before", {}) if isinstance(direct_registration, dict) else {}).get("awaiting_reply_order", 0)
-                )
-                if not advanced_from_previous and direct_state and direct_row:
-                    idx = int(direct_state.get("index", 0) or 0)
-                    order = int(direct_row.get("order", 0) or 0)
-                    completed = set(direct_state.get("completed_orders", []) or [])
-                    completed.add(order)
-                    direct_state["completed_orders"] = sorted(completed)
-                    direct_state["index"] = min(idx + 1, len(direct_rows))
-                    direct_state["awaiting_reply_order"] = 0
-                    direct_state["line_dialogue"] = []
-                    direct_state["completed"] = direct_state["index"] >= len(direct_rows)
-                    direct_state["current_order"] = (int(direct_rows[direct_state["index"]].get("order", 0) or 0)
-                                                     if not direct_state["completed"] else 0)
+                # A linha já respondida pode ter avançado pelo registro normal.
+                # Nunca consumir uma missão ainda não emitida só por ativar o LOOP.
             if loop.get("active"):
                 # A mágoa e a reconciliação pertencem ao interlocutor que
                 # originou o LOOP. Fala de Silvia/outro personagem nunca
@@ -3385,6 +3378,9 @@ if user_text:
                     loop["attempts"] = 0
                     loop["exhausted"] = False
                     direct_row = current_direct_row(direct_rows, direct_state)
+                    if not direct_row or is_automatic_direct_row(direct_row) or is_blocked_direct_row(direct_row):
+                        origin = next((item for item in direct_rows if int(item.get("order", 0)) == int(loop.get("origin_order", 0))), {})
+                        direct_row = resolve_hurt_loop_row(loop_row, origin, 0, int(loop.get("max_attempts", 3)), repaired=True)
                     emotional_notice = "Mary aceitou a reparação; o roteiro será retomado."
                 else:
                     # Cada intervenção válida do interlocutor responsável no LOOP
@@ -3395,20 +3391,22 @@ if user_text:
                     loop_speaker = str(loop.get("speaker", "") or "").strip().casefold()
                     same_speaker = bool(assessed_speaker and loop_speaker and assessed_speaker == loop_speaker)
                     max_attempts = max(1, int(loop.get("max_attempts", 3) or 3))
-                    if dialogue_text.strip() and user_spoke and same_speaker:
+                    if dialogue_text.strip() and user_spoke and same_speaker and not loop_just_activated:
                         loop["attempts"] = min(max_attempts, int(loop.get("attempts", 0) or 0) + 1)
                     if int(loop.get("attempts", 0) or 0) >= max_attempts:
                         loop["exhausted"] = True
-                    direct_row = dict(loop_row)
-                    direct_row["instant_memory"] = str(direct_row.get("instant_memory") or loop.get("origin_instant_memory", "") or "")
-                    direct_row["revelation_policy"] = str(direct_row.get("revelation_policy") or loop.get("origin_revelation_policy", "") or "")
-                    direct_row["initial_description"] = str(direct_row.get("initial_description") or loop.get("origin_initial_description", "") or "")
-                    # A linha LOOP é soberana durante o desvio; instruções da
-                    # origem permanecem como contexto, não substituem o LOOP.
-                    direct_row["negative_prompt"] = loop_negative_rule or negative_rule
-                    direct_row["hurt_style"] = loop_hurt_rule or wounded_style
-                    direct_row["permanent_memory"] = str(direct_rows[0].get("permanent_memory", "") or "") if direct_rows else ""
-                    direct_row["physical_memory"] = str(direct_rows[0].get("physical_memory", "") or "") if direct_rows else ""
+                    origin = {
+                        "instant_memory": loop.get("origin_instant_memory", ""),
+                        "revelation_policy": loop.get("origin_revelation_policy", ""),
+                        "initial_description": loop.get("origin_initial_description", ""),
+                        "permanent_memory": direct_rows[0].get("permanent_memory", "") if direct_rows else "",
+                        "physical_memory": direct_rows[0].get("physical_memory", "") if direct_rows else "",
+                        "negative_prompt": negative_rule,
+                        "hurt_style": wounded_style,
+                    }
+                    direct_row = resolve_hurt_loop_row(
+                        loop_row, origin, int(loop.get("attempts", 0)), max_attempts,
+                    )
                     direct_interpretation["emotional_status"] = (
                         "Orgulho ferido ativo; interlocutor=" + str(loop.get("speaker", "")) +
                         "; interações sem reconciliação=" + str(loop.get("attempts", 0)) +

@@ -19,7 +19,7 @@ import gspread
 import streamlit as st
 
 from direct_script import (
-    load_direct_script_rows, build_direct_writer_prompt, hurt_loop_max_interactions,
+    load_direct_script_rows, build_direct_writer_prompt, hurt_loop_max_interactions, resolve_hurt_loop_row,
     ensure_direct_state, register_direct_user_reply, current_direct_row,
     mark_direct_line_emitted,
 )
@@ -568,49 +568,29 @@ def _prepare_emotional_row(
             key: bool(assessment.get(key))
             for key in ("violation", "frustration", "rejected", "forgiven")
         }
+    just_activated = False
     if not loop.get("active") and any(
         assessment.get(key) is True for key in ("violation", "frustration", "rejected")
     ):
+        just_activated = True
         loop = {
             "active": True, "attempts": 0,
             "max_attempts": hurt_loop_max_interactions(guide),
             "negative_rule": str(row.get("negative_prompt") or ""),
             "hurt_style": str(row.get("hurt_style") or ""),
             "origin_order": int(row.get("order") or 0),
+            "origin_context": {key: str(row.get(key) or "") for key in (
+                "instant_memory", "initial_description", "revelation_policy",
+                "permanent_memory", "physical_memory", "negative_prompt", "hurt_style",
+            )},
         }
     if not loop.get("active"):
         return row, loop, False
     max_attempts = max(1, int(loop.get("max_attempts", 3) or 3))
-    loop["attempts"] = min(max_attempts, int(loop.get("attempts", 0)) + 1)
-    resolved = dict(guide)
-    # Cada tentativa interpreta somente a missão autoral daquele estágio.
-    # O Diretor não deve exigir os três acontecimentos do LOOP em um turno.
-    raw_loop_guide = str(guide.get("speech_guide") or "")
-    loop_sentences = re.split(r"(?<=[.!?])\s+", raw_loop_guide)
-    markers = {
-        1: r"\b(?:primeir[ao]|1[ªº]|1\.?)\b",
-        2: r"\b(?:segund[ao]|2[ªº]|2\.?)\b",
-        3: r"\b(?:terceir[ao]|3[ªº]|3\.?)\b",
-    }
-    step_pattern = markers.get(int(loop["attempts"]))
-    step_sentence = next(
-        (sentence for sentence in loop_sentences
-         if step_pattern and re.search(step_pattern, sentence, re.I)),
-        "",
-    )
-    if step_sentence:
-        resolved["speech_guide"] = "Interpretar: " + step_sentence.strip()
-    resolved["permanent_memory"] = str(row.get("permanent_memory") or "")
-    resolved["physical_memory"] = str(row.get("physical_memory") or "")
-    resolved["instant_memory"] = (
-        str(guide.get("instant_memory") or "") or str(row.get("instant_memory") or "")
-    )
-    resolved["negative_prompt"] = str(guide.get("negative_prompt") or "") or str(loop["negative_rule"])
-    resolved["hurt_style"] = str(guide.get("hurt_style") or "") or str(loop["hurt_style"])
-    resolved["style"] = (
-        str(resolved.get("style") or "") + " ORGULHO FERIDO AUTORAL: "
-        + resolved["hurt_style"]
-    ).strip()
+    if not just_activated:
+        loop["attempts"] = min(max_attempts, int(loop.get("attempts", 0)) + 1)
+    origin = dict(loop.get("origin_context") or row)
+    resolved = resolve_hurt_loop_row(guide, origin, int(loop["attempts"]), max_attempts)
     return resolved, loop, loop["attempts"] >= max_attempts
 
 
@@ -629,7 +609,7 @@ def _send_emotional_reply(
         incoming=bool(state.get("incoming")),
         interlocutor=str(state.get("interlocutor") or ""),
     )
-    reply = _send_confirmed_message(chat_id, speech, row if not exhausted else None)
+    reply = _send_confirmed_message(chat_id, speech, emotional_row if not exhausted else None)
     state["last_message_id"] = int(reply.get("result", {}).get("message_id", 0) or 0)
     state["history"].append({"role": "user", "content": user_text})
     state["history"].append({"role": "assistant", "content": speech})

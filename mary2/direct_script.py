@@ -125,6 +125,61 @@ def hurt_loop_max_interactions(loop_row: dict | None) -> int:
     return 3
 
 
+def resolve_hurt_loop_row(
+    guide: dict, origin: dict, attempts: int, max_attempts: int,
+    *, repaired: bool = False,
+) -> dict:
+    """Entrega uma única etapa emocional aos dois canais, sem mover o cursor."""
+    resolved = dict(guide)
+    resolved["order"] = 0
+    resolved["line_id"] = "loop_orgulho_ferido"
+    for key in ("instant_memory", "initial_description", "revelation_policy",
+                "permanent_memory", "physical_memory"):
+        resolved[key] = _clean(origin.get(key))
+    for key in ("negative_prompt", "hurt_style"):
+        resolved[key] = _clean(origin.get(key)) or _clean(guide.get(key))
+    resolved["style"] = " | ".join(filter(None, (
+        _clean(guide.get("style")), _clean(resolved.get("hurt_style")),
+    )))
+    resolved["interaction_mode"] = ""
+    if repaired:
+        resolved["speech_guide"] = (
+            "Interpretar: Mary reconhece a reparação e encerra o conflito "
+            "com naturalidade, sem antecipar a próxima linha."
+        )
+        resolved["style"] = "Alívio e disposição para retomar a conversa."
+        resolved["hurt_style"] = ""
+        resolved["negative_prompt"] = ""
+        return resolved
+    if attempts <= 0:
+        stage = "Interpretar: Mary manifesta a contrariedade conforme o motivo da linha de origem, sem encerrar a interação."
+    else:
+        terminal = attempts >= max_attempts
+        step = 3 if terminal else (1 if attempts == 1 else 2)
+        markers = {
+            1: r"\b(?:primeir[ao]|1[ªº])\b",
+            2: r"\b(?:segund[ao]|2[ªº])\b",
+            3: r"\b(?:terceir[ao]|3[ªº])\b",
+        }
+        raw = _clean(guide.get("speech_guide"))
+        sentences = re.split(r"(?<=[.!?])\s+|<br\s*/?>|\n+|;\s*", raw, flags=re.I)
+        selected = [
+            sentence.strip() for sentence in sentences
+            if re.search(markers[step], sentence, re.I)
+            and sum(bool(re.search(pattern, sentence, re.I)) for pattern in markers.values()) == 1
+        ]
+        defaults = {
+            1: "Mary manifesta seu descontentamento e avalia a tentativa de reparação.",
+            2: "Mary procura resolver o conflito e retomar a conversa sem presumir perdão.",
+            3: "Mary encerra a interação com firmeza, pois não houve reparação suficiente.",
+        }
+        stage = "Interpretar: " + (" ".join(selected) or defaults[step])
+        stage += (" Encerre a interação nesta tentativa." if terminal
+                  else " Não encerre nem presuma reconciliação nesta tentativa.")
+    resolved["speech_guide"] = stage
+    return resolved
+
+
 def is_direct_thought_disabled(row: dict | None) -> bool:
     """A célula 'Sem pensamento' desativa o canal de pensamento nesta linha."""
     return (
