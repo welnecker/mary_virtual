@@ -325,10 +325,19 @@ def _suggestion_markup(row: dict | None) -> dict:
     """Dica de interface, nunca texto de entrada nem memória do Redator."""
     hint = " ".join(str((row or {}).get("user_suggestion") or "").split())
     if not hint:
-        return {}
+        # Remove o teclado anterior nas linhas sem dica e no encerramento.
+        return {"remove_keyboard": True}
     # Limite da Bot API; corte também seguro para caracteres fora do BMP.
     hint = hint.encode("utf-16-le")[:128].decode("utf-16-le", errors="ignore")
-    return {"force_reply": True, "input_field_placeholder": hint}
+    # A Bot API exige um botão. O comando /digitar não entra no roteiro:
+    # o receptor já ignora mensagens iniciadas por "/".
+    return {
+        "keyboard": [[{"text": "/digitar"}]],
+        "resize_keyboard": True,
+        "one_time_keyboard": True,
+        "is_persistent": False,
+        "input_field_placeholder": hint,
+    }
 
 
 def _send_confirmed_message(chat_id: int, speech: str, suggestion_row: dict | None = None) -> dict:
@@ -801,8 +810,8 @@ def ensure_telegram_call(
     })
     if incoming:
         # Uma chamada recebida aguarda a primeira entrada real do usuário.
-        # ForceReply exige mensagem do bot; este aviso de interface não é fala de Mary.
-        if rows and _suggestion_markup(rows[0]):
+        # O teclado personalizado exige mensagem do bot; o aviso não é fala de Mary.
+        if rows and _suggestion_markup(rows[0]).get("input_field_placeholder"):
             try:
                 notice = _send_confirmed_message(chat_id, "Orientador de interação — inicie a conversa.", rows[0])
                 state["last_message_id"] = int(notice["result"]["message_id"])
