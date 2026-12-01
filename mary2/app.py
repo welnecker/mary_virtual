@@ -26,7 +26,7 @@ from uuid import uuid4
 import re
 import sys
 from pathlib import Path
-from PIL import Image, ImageOps
+from PIL import Image
 from copy import deepcopy
 
 # Módulos homônimos existem na raiz (app legado) e em mary2/.
@@ -50,7 +50,7 @@ from telegram_pilot import (
     extract_call_interlocutor,
     telegram_parent_line_emitted,
 )
-from scene_images import find_scene_image, SCENE_IMAGE_SIZE
+from scene_images import find_scene_image
 
 from chapters import (
     apply_choice_to_story,
@@ -2298,23 +2298,15 @@ for record in st.session_state.turn_records:
         hurt=bool(record.get("image_hurt", False)),
     )
     if scene_image:
-        # A imagem não depende da altura da fala. Crop central preserva
-        # proporções, com dimensões de exibição constantes (160 x 220 px).
-        # A largura adicional dá um painel próprio à imagem e libera a
-        # resposta para ocupar a maior parte da página no desktop.
-        image_col, text_col = st.columns([230, 800], gap="large", vertical_alignment="top")
+        # Painel lateral responsivo, sem recorte da ilustração original.
+        image_col, text_col = st.columns([1.25, 2.35], gap="medium", vertical_alignment="top")
         with image_col:
-            with st.container(border=True):
-                try:
-                    with Image.open(scene_image) as source:
-                        frame = ImageOps.fit(
-                            source.convert("RGB"),
-                            (SCENE_IMAGE_SIZE[0] * 2, SCENE_IMAGE_SIZE[1] * 2),
-                            method=Image.Resampling.LANCZOS,
-                        )
-                    st.image(frame, width=SCENE_IMAGE_SIZE[0])
-                except (OSError, ValueError) as exc:
-                    _LOG.warning("Imagem de cena inválida %s: %s", scene_image.name, exc)
+            try:
+                with Image.open(scene_image) as source:
+                    frame = source.convert("RGB")
+                st.image(frame, use_container_width=True)
+            except (OSError, ValueError) as exc:
+                _LOG.warning("Imagem de cena inválida %s: %s", scene_image.name, exc)
         with text_col:
             if record.get("mary_action"):
                 _render_scene_action(record["mary_action"])
