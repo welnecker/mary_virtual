@@ -321,9 +321,23 @@ def _failure_category(exc: Exception) -> str:
     return exc.category if isinstance(exc, _ProcessingFailure) else "message_processing"
 
 
-def _send_confirmed_message(chat_id: int, speech: str) -> dict:
+def _suggestion_markup(row: dict | None) -> dict:
+    """Dica de interface, nunca texto de entrada nem memória do Redator."""
+    hint = " ".join(str((row or {}).get("user_suggestion") or "").split())
+    if not hint:
+        return {}
+    # Limite da Bot API; corte também seguro para caracteres fora do BMP.
+    hint = hint.encode("utf-16-le")[:128].decode("utf-16-le", errors="ignore")
+    return {"force_reply": True, "input_field_placeholder": hint}
+
+
+def _send_confirmed_message(chat_id: int, speech: str, suggestion_row: dict | None = None) -> dict:
     try:
-        result = _telegram("sendMessage", {"chat_id": chat_id, "text": speech})
+        payload = {"chat_id": chat_id, "text": speech}
+        markup = _suggestion_markup(suggestion_row)
+        if markup:
+            payload["reply_markup"] = markup
+        result = _telegram("sendMessage", payload)
         if not int(result.get("result", {}).get("message_id", 0) or 0):
             raise RuntimeError("missing message id")
         return result
@@ -606,7 +620,7 @@ def _send_emotional_reply(
         incoming=bool(state.get("incoming")),
         interlocutor=str(state.get("interlocutor") or ""),
     )
-    reply = _send_confirmed_message(chat_id, speech)
+    reply = _send_confirmed_message(chat_id, speech, row if not exhausted else None)
     state["last_message_id"] = int(reply.get("result", {}).get("message_id", 0) or 0)
     state["history"].append({"role": "user", "content": user_text})
     state["history"].append({"role": "assistant", "content": speech})
@@ -663,7 +677,9 @@ def _send_line(
         incoming=bool(state.get("incoming")),
         interlocutor=str(state.get("interlocutor") or ""),
     )
-    result = _send_confirmed_message(chat_id, speech)
+    # A próxima entrada será interpretada na próxima linha do sub-roteiro.
+    suggestion_row = rows[index + 1] if not is_final else None
+    result = _send_confirmed_message(chat_id, speech, suggestion_row)
     mark_direct_line_emitted(direct_state, row, rows)
     state["direct_script"] = deepcopy(direct_state)
     msg = result.get("result", {})
@@ -784,7 +800,15 @@ def ensure_telegram_call(
         "last_emotional_assessment": {}, "rejection_details": {},
     })
     if incoming:
-        # Não há modelo nem mensagem enviados neste estágio.
+        # Uma chamada recebida aguarda a primeira entrada real do usuário.
+        # ForceReply exige mensagem do bot; este aviso de interface não é fala de Mary.
+        if rows and _suggestion_markup(rows[0]):
+            try:
+                notice = _send_confirmed_message(chat_id, "Orientador de interação — inicie a conversa.", rows[0])
+                state["last_message_id"] = int(notice["result"]["message_id"])
+            except Exception as exc:
+                # A dica é opcional: não bloquear a chamada nem repetir envio incerto.
+                _audit_event(state, "suggestion_notice_error", error_type=_failure_category(exc))
         _audit_event(state, "call_waiting", before="idle", after="waiting")
         return "waiting"
     try:
