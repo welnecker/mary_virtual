@@ -237,10 +237,49 @@ class TelegramNarrativeContractTest(unittest.TestCase):
              patch.object(tg, "chat", return_value="[FALA] Oi!"), \
              patch.object(tg, "validate_direct_semantic_turn", return_value={"fulfilled": True}) as director:
             tg._generate(_rows()[0], _rows(), history, "Combinado!", "fake-model", interlocutor="Silvia")
-        self.assertEqual(analysis.call_args.kwargs["recent_messages"], history[-10:])
-        self.assertEqual(writer.call_args.kwargs["recent_messages"], history[-10:])
-        self.assertEqual(director.call_args.kwargs["line_dialogue"], history[-10:])
+        self.assertEqual(analysis.call_args.kwargs["recent_messages"], history)
+        self.assertEqual(writer.call_args.kwargs["recent_messages"], history)
+        self.assertEqual(director.call_args.kwargs["line_dialogue"], history)
         self.assertEqual(director.call_args.kwargs["user_text"], "Combinado!")
+
+    def test_call_memory_passed_to_comprehension_and_committed_only_on_send(self):
+        rows = _rows()
+        state = _state(incoming=True)
+        state["history"] = [{"role": "user", "content": "Rodrigo volta no domingo."}] + [
+            {"role": "assistant", "content": f"Mensagem {i}"} for i in range(30)
+        ]
+        state["direct_recent_user_facts"] = ["Rodrigo volta no domingo."]
+        state["direct_conversation_state"] = {"speaker": "MARY", "meaning": "Até domingo."}
+        memory = tg._call_memory(state)
+        with patch.object(tg, "analyze_user_understanding", return_value={
+            "recent_user_facts": ["Rodrigo volta no domingo."],
+            "state_changes": ["Chego às oito.", "Fato inventado."],
+        }) as analysis, patch.object(tg, "chat", return_value="[FALA] Combinado."), \
+             patch.object(tg, "validate_direct_semantic_turn", return_value={"fulfilled": True}):
+            tg._generate(rows[0], rows, state["history"], "Chego às oito.",
+                         "fake-model", interlocutor="Janio", memory=memory)
+        self.assertEqual(analysis.call_args.kwargs["recent_messages"], state["history"])
+        self.assertEqual(analysis.call_args.kwargs["recent_user_facts"], ["Rodrigo volta no domingo."])
+        self.assertEqual(analysis.call_args.kwargs["previous_conversation_state"]["meaning"], "Até domingo.")
+        self.assertIn("Chego às oito.", memory["direct_recent_user_facts"])
+        self.assertNotIn("Fato inventado.", memory["direct_recent_user_facts"])
+        self.assertNotIn("Chego às oito.", state["direct_recent_user_facts"])
+
+        def generate(*args, **kwargs):
+            kwargs["memory"].update(memory)
+            return "Combinado."
+        with patch.object(tg, "_generate", side_effect=generate), \
+             patch.object(tg, "_send_confirmed_message", side_effect=RuntimeError("offline")):
+            with self.assertRaises(RuntimeError):
+                tg._send_line(rows, state, 123, "fake-model")
+        self.assertNotIn("Chego às oito.", state["direct_recent_user_facts"])
+        with patch.object(tg, "_generate", side_effect=generate), \
+             patch.object(tg, "_send_confirmed_message", return_value={"result": {"message_id": 70}}), \
+             patch.object(tg, "_audit_event"), \
+             patch.object(tg, "_classify_final_reply", return_value="ACEITE"):
+            tg._send_line(rows, state, 123, "fake-model")
+        self.assertIn("Chego às oito.", state["direct_recent_user_facts"])
+        self.assertEqual(state["direct_conversation_state"]["meaning"], "Combinado.")
 
     def test_semantic_retry_uses_feedback_before_sending(self):
         row = _rows()[0]

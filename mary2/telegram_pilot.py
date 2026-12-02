@@ -25,6 +25,7 @@ from direct_script import (
 )
 from direct_semantic_director import validate_direct_semantic_turn
 from user_understanding_audit import analyze_user_understanding
+from conversation_state import normalize_conversation_state
 from openrouter_client import chat
 from output_filter import parse_mary_components, sanitize_mary_output, looks_like_action_narration
 
@@ -275,7 +276,7 @@ def _classify_final_reply(
     context = "\n".join(
         ("MARY: " if item.get("role") == "assistant" else "INTERLOCUTOR: ")
         + str(item.get("content", ""))
-        for item in history[-20:]
+        for item in history
         if isinstance(item, dict) and str(item.get("content", "")).strip()
     )
     result = chat(
@@ -361,6 +362,7 @@ def _generate(
     row: dict, rows: list[dict], history: list[dict],
     user_text: str, model: str, outcome: str = "",
     incoming: bool = False, interlocutor: str = "",
+    memory: dict | None = None,
 ) -> str:
     active_row = dict(row)
     interlocutor = str(interlocutor or "interlocutor").strip()
@@ -389,7 +391,10 @@ def _generate(
         (str(item.get("content") or "") for item in reversed(history)
          if item.get("role") == "assistant"), ""
     )
-    understanding = {}
+    memory = memory if isinstance(memory, dict) else {}
+    previous_state = normalize_conversation_state(memory.get("direct_conversation_state"))
+    facts = list(memory.get("direct_recent_user_facts") or [])[-16:]
+    understanding = {"recent_user_facts": facts}
     if user_text.strip():
         understanding = analyze_user_understanding(
             api_key=_secret("OPENROUTER_API_KEY"),
@@ -397,7 +402,9 @@ def _generate(
             fallback_model=_secret("MARY_FALLBACK_MODEL") or None,
             user_text=user_text, user_scene_direction="",
             previous_mary_text=previous_mary,
-            recent_messages=history[-10:],
+            recent_messages=history,
+            recent_user_facts=facts,
+            previous_conversation_state=previous_state,
             active_interlocutor=interlocutor,
             instant_memory=str(active_row.get("instant_memory") or ""),
             permanent_memory=str(active_row.get("permanent_memory") or ""),
@@ -406,10 +413,11 @@ def _generate(
             revelation_policy=str(active_row.get("revelation_policy") or ""),
         )
     prompt = build_direct_writer_prompt(
-        row=active_row, all_rows=rows, recent_messages=history[-10:],
+        row=active_row, all_rows=rows, recent_messages=history,
         user_text=user_text, active_interlocutor=interlocutor,
         character_name=interlocutor, interpretation=understanding,
         previous_mary_text=previous_mary,
+        previous_conversation_state=previous_state,
     )
     prompt += (
         "\n\nCANAL TELEGRAM: somente a fala verbal de Mary será enviada. "
@@ -443,13 +451,35 @@ def _generate(
                     mary_thought=parts.get("thought", ""),
                     mary_action=parts.get("action", ""),
                     user_text=user_text, user_scene_direction="",
-                    # Mesma janela literal usada pela Compreensão e pelo Redator.
+                    # Mesmo histórico de origem; cada função aplica sua janela interna.
                     # Apenas mensagens da chamada atual, sem histórico do roteiro mãe.
-                    line_dialogue=history[-10:],
+                    line_dialogue=history,
                 )
             except Exception:
                 raise _ProcessingFailure("director_model_error", "Falha do modelo Diretor; nada foi enviado.") from None
             if validation.get("fulfilled") and not validation.get("parse_error"):
+                # Memória provisória: somente o chamador confirma após sendMessage.
+                # Não promover paráfrases ou inferências do classificador a fatos.
+                supplied = understanding.get("recent_user_facts", facts)
+                grounded = list(facts)
+                if isinstance(supplied, list):
+                    for fact in supplied:
+                        if isinstance(fact, str) and fact.strip() in facts and fact.strip() not in grounded:
+                            grounded.append(fact.strip())
+                # state_changes só entra se for uma declaração literal do interlocutor.
+                # Perguntas e hipóteses ficam no histórico, não no cânone.
+                changes = understanding.get("state_changes", [])
+                if isinstance(changes, list) and "?" not in user_text:
+                    for fact in changes:
+                        if (isinstance(fact, str) and len(fact.strip()) >= 5
+                                and fact.strip().casefold() in user_text.casefold()
+                                and fact.strip() not in grounded):
+                            grounded.append(fact.strip())
+                memory["direct_recent_user_facts"] = grounded[-16:]
+                # Estado literal, sem uma nova chamada de análise de Mary.
+                memory["direct_conversation_state"] = normalize_conversation_state({
+                    "speaker": "MARY", "target": interlocutor, "meaning": speech,
+                })
                 return speech
             category = "director_parse_error" if validation.get("parse_error") else "semantic_rejected"
             feedback = json.dumps({
@@ -492,7 +522,7 @@ def _emotional_assessment(
         return {}
     recent = "\n".join(
         str(item.get("role", "")) + ": " + str(item.get("content", ""))
-        for item in history[-6:]
+        for item in history
     )
     raw = chat(
         api_key=_secret("OPENROUTER_API_KEY"),
@@ -521,7 +551,7 @@ def _emotional_assessment(
                 "PROMPT NEGATIVO DE ORIGEM: " + negative +
                 "\nORGULHO FERIDO DE ORIGEM: " + hurt +
                 "\nFALA-GUIA DO LOOP: " + loop_guide +
-                "\nCONTEXTO RECENTE:\n" + recent[-3000:] +
+                "\nCONTEXTO CRONOLÓGICO DA CHAMADA:\n" + recent +
                 "\nLOOP ATIVO: " + str(bool(loop_state.get("active"))) +
                 "\nINTERLOCUTOR DA CHAMADA: " + interlocutor + "\nÚLTIMA MENSAGEM: " + user_text
             )},
@@ -594,6 +624,14 @@ def _prepare_emotional_row(
     return resolved, loop, loop["attempts"] >= max_attempts
 
 
+def _call_memory(state: dict) -> dict:
+    """Cópia de trabalho isolada por chamada, inclusive sessões antigas."""
+    return {
+        "direct_recent_user_facts": deepcopy(state.get("direct_recent_user_facts") or []),
+        "direct_conversation_state": normalize_conversation_state(state.get("direct_conversation_state")),
+    }
+
+
 def _send_emotional_reply(
     row: dict, rows: list[dict], state: dict, chat_id: int,
     model: str, user_text: str,
@@ -604,16 +642,18 @@ def _send_emotional_reply(
     if not new_loop.get("active"):
         state["loop"] = new_loop
         return False
+    memory = _call_memory(state)
     speech = _generate(
         emotional_row, rows, list(state["history"]), user_text, model,
         incoming=bool(state.get("incoming")),
-        interlocutor=str(state.get("interlocutor") or ""),
+        interlocutor=str(state.get("interlocutor") or ""), memory=memory,
     )
     reply = _send_confirmed_message(chat_id, speech, emotional_row if not exhausted else None)
     state["last_message_id"] = int(reply.get("result", {}).get("message_id", 0) or 0)
     state["history"].append({"role": "user", "content": user_text})
     state["history"].append({"role": "assistant", "content": speech})
     state["loop"] = new_loop
+    state.update(memory)
     _audit_event(
         state, "loop_reply" if not exhausted else "loop_exhausted",
         before="active", after="rejected" if exhausted else "active",
@@ -661,16 +701,18 @@ def _send_line(
         if is_final and "ACEITE:" in str(row.get("speech_guide", "")).upper()
         else ""
     )
+    memory = _call_memory(state)
     speech = _generate(
         row, rows, list(state["history"]), user_text, model, outcome,
         incoming=bool(state.get("incoming")),
-        interlocutor=str(state.get("interlocutor") or ""),
+        interlocutor=str(state.get("interlocutor") or ""), memory=memory,
     )
     # A próxima entrada será interpretada na próxima linha do sub-roteiro.
     suggestion_row = rows[index + 1] if not is_final else None
     result = _send_confirmed_message(chat_id, speech, suggestion_row)
     mark_direct_line_emitted(direct_state, row, rows)
     state["direct_script"] = deepcopy(direct_state)
+    state.update(memory)
     msg = result.get("result", {})
     state["last_message_id"] = int(msg.get("message_id", 0) or 0)
     if user_text:
@@ -787,6 +829,7 @@ def ensure_telegram_call(
         "loop": {"active": False, "attempts": 0},
         "outcome": "", "initialized": True,
         "last_emotional_assessment": {}, "rejection_details": {},
+        "direct_recent_user_facts": [], "direct_conversation_state": {},
     })
     if incoming:
         # Uma chamada recebida aguarda a primeira entrada real do usuário.
