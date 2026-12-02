@@ -7,6 +7,8 @@ persistência transacional de offset/estado e um serviço receptor durável.
 from __future__ import annotations
 
 from copy import deepcopy
+from io import BytesIO
+from PIL import Image
 from datetime import datetime, timezone
 from uuid import uuid4
 import logging
@@ -24,6 +26,7 @@ from direct_script import (
     mark_direct_line_emitted,
 )
 from direct_semantic_director import validate_direct_semantic_turn
+from scene_images import find_scene_image
 from emotional_contract import assessment_messages, normalize_assessment, conflict_snapshot, literal_evidence
 from user_understanding_audit import analyze_user_understanding
 from conversation_state import normalize_conversation_state
@@ -195,15 +198,20 @@ def _secret(name: str) -> str:
         return ""
 
 
-def _telegram(method: str, payload: dict | None = None) -> dict:
+def _telegram(method: str, payload: dict | None = None, *, files: dict | None = None) -> dict:
     token = _secret("TELEGRAM_BOT_TOKEN")
     if not token:
         raise RuntimeError("Configure TELEGRAM_BOT_TOKEN nos Secrets.")
     try:
-        response = requests.post(
-            f"https://api.telegram.org/bot{token}/{method}",
-            json=payload or {}, timeout=_TIMEOUT,
-        )
+        url = f"https://api.telegram.org/bot{token}/{method}"
+        if files:
+            response = requests.post(
+                url, data=payload or {}, files=files, timeout=_TIMEOUT,
+            )
+        else:
+            response = requests.post(
+                url, json=payload or {}, timeout=_TIMEOUT,
+            )
     except requests.RequestException as exc:
         # Exceções de requests podem incluir a URL com o TOKEN do bot.
         raise RuntimeError(
@@ -357,6 +365,42 @@ def _send_confirmed_message(chat_id: int, speech: str, suggestion_row: dict | No
         raise _ProcessingFailure(
             "telegram_delivery_uncertain", "Entrega Telegram inconclusiva; confira o chat."
         ) from None
+
+
+def _send_scene_image(state: dict, row: dict, chat_id: int, *, hurt: bool = False) -> None:
+    """Ilustração opcional, somente após confirmação da fala; nunca reenvia em erro."""
+    order = int(row.get("order") or 0)
+    script = str(row.get("script_name") or state.get("script_name") or "")
+    try:
+        path = find_scene_image(script, order, hurt=hurt)
+        if path is None:
+            return
+        # Deduplicar por arquivo dentro da chamada, inclusive fallback de orgulho.
+        key = path.name
+        attempted = state.setdefault("scene_image_attempts", [])
+        if key in attempted:
+            return
+        # Marcar antes de enviar: timeout pode significar entrega já realizada.
+        attempted.append(key)
+        with Image.open(path) as source:
+            frame = source.convert("RGB")
+            frame.thumbnail((2048, 2048))
+            # sendPhoto usa JPEG/PNG; o arquivo WebP original permanece intacto.
+            buffer = BytesIO()
+            frame.save(buffer, format="JPEG", quality=90, optimize=True)
+        result = _telegram(
+            "sendPhoto", {"chat_id": chat_id},
+            files={"photo": ("scene.jpg", buffer.getvalue(), "image/jpeg")},
+        )
+        photo_id = int(result.get("result", {}).get("message_id", 0) or 0)
+        if not photo_id:
+            raise RuntimeError("missing photo message id")
+        _audit_event(state, "scene_image_sent", order=order, message_id=photo_id)
+    except Exception as exc:
+        # Falha de mídia não desfaz fala confirmada, não trava cursor e não
+        # dispara nova geração; não registrar URL, token ou conteúdo privado.
+        _LOG.warning("TELEGRAM_SCENE_IMAGE_FAILED type=%s", type(exc).__name__)
+        _audit_event(state, "scene_image_error", order=order, error_type=type(exc).__name__)
 
 
 def _generate(
@@ -628,6 +672,10 @@ def _send_emotional_reply(
             "attempts": int(new_loop.get("attempts", 0) or 0),
             "max_attempts": int(new_loop.get("max_attempts", 0) or 0),
         }
+    # A imagem emocional usa a linha que originou a reação, não a ordem 0.
+    image_row = dict(row)
+    image_row["order"] = int(new_loop.get("origin_order") or row.get("order") or 0)
+    _send_scene_image(state, image_row, chat_id, hurt=True)
     return True
 
 
@@ -695,6 +743,10 @@ def _send_line(
         order=int(row.get("order") or 0),
         message_id=state["last_message_id"],
     )
+    # A foto é complementar à fala já confirmada e ao estado já avançado.
+    # Não substituir last_message_id pelo ID da foto: uma resposta do usuário
+    # enviada entre fala e foto continua elegível para o próximo turno.
+    _send_scene_image(state, row, chat_id)
 
 
 def telegram_call_status(trigger_id: str) -> str:
