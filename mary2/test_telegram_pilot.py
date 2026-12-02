@@ -77,8 +77,8 @@ class TelegramNarrativeContractTest(unittest.TestCase):
                     )
                 self.assertEqual(len(rows), 4)
                 self.assertEqual([row["initial_description"] for row in rows], [
-                    "Janio é amigo de Rodrigo.", "Janio é amigo de Rodrigo.",
-                    "Contexto específico", "Janio é amigo de Rodrigo.",
+                    "Janio é amigo de Rodrigo.", "",
+                    "Contexto específico", "",
                 ])
                 self.assertEqual(rows[3]["permanent_memory"], "Amigas")
                 self.assertEqual(rows[3]["physical_memory"], "Adultas")
@@ -87,9 +87,36 @@ class TelegramNarrativeContractTest(unittest.TestCase):
                     row=rows[3], all_rows=rows, recent_messages=[],
                     user_text="Quem é o amigo de Rodrigo?", active_interlocutor="Silvia",
                 )
-                self.assertIn("Janio é amigo de Rodrigo.", prompt)
+                self.assertNotIn("Janio é amigo de Rodrigo.", prompt)
+                self.assertNotIn("Contexto específico", prompt)
+                self.assertNotIn("MEMÓRIA CONTEXTUAL DA LINHA ATUAL", prompt)
                 self.assertNotIn("Contexto alheio", prompt)
                 self.assertNotIn("Outra memória", prompt)
+                for index, context in enumerate(("Janio é amigo de Rodrigo.", "",
+                                                 "Contexto específico", "")):
+                    with self.subTest(line=index + 1):
+                        line_prompt = tg.build_direct_writer_prompt(
+                            row=rows[index], all_rows=rows, recent_messages=[],
+                            user_text="Continue.", active_interlocutor="Silvia",
+                        )
+                        self.assertEqual(
+                            [candidate for candidate in (
+                                "Janio é amigo de Rodrigo.", "Contexto específico"
+                            ) if candidate in line_prompt],
+                            [context] if context else [],
+                        )
+                        self.assertIn("Amigas", line_prompt)
+                        self.assertIn("Adultas", line_prompt)
+                        self.assertNotIn("Contexto alheio", line_prompt)
+                history_prompt = tg.build_direct_writer_prompt(
+                    row=rows[3], all_rows=rows,
+                    recent_messages=[{"role": "assistant",
+                                      "content": "Janio é amigo de Rodrigo."}],
+                    user_text="Quem é o amigo de Rodrigo?",
+                    active_interlocutor="Silvia",
+                )
+                self.assertIn("Janio é amigo de Rodrigo.", history_prompt)
+                self.assertNotIn("MEMÓRIA CONTEXTUAL DA LINHA ATUAL", history_prompt)
 
     def test_audit_contains_metadata_not_private_message(self):
         state = _state(incoming=True)
@@ -440,8 +467,20 @@ class TelegramNarrativeContractTest(unittest.TestCase):
             )
         self.assertTrue(loop["active"])
         self.assertFalse(exhausted)
-        self.assertEqual(loop["attempts"], 1)
-        self.assertIn("primeira tentativa", active["speech_guide"])
+        self.assertEqual(loop["attempts"], 0)
+        self.assertIn("manifesta a contrariedade", active["speech_guide"])
+        self.assertNotIn("primeira tentativa", active["speech_guide"])
+        self.assertEqual(loop["origin_order"], row["order"])
+        self.assertEqual(state["interlocutor"], "Janio")
+        with patch.object(tg, "_emotional_assessment", return_value={"violation": True}) as assess, \
+             patch.object(tg, "_generate", return_value="Respeite meus limites.") as generate, \
+             patch.object(tg, "_send_confirmed_message", return_value={"result": {"message_id": 70}}), \
+             patch.object(tg, "_audit_event"):
+            self.assertTrue(tg._send_emotional_reply(row, [row], state, 123,
+                                                     "fake-model", "Outra ofensa."))
+        self.assertEqual(assess.call_args.args[-1], "Janio")
+        self.assertEqual(generate.call_args.kwargs["interlocutor"], "Janio")
+        self.assertEqual(state["index"], 0)
 
     def test_received_first_message_cannot_exhaust_three_turn_loop(self):
         row = _rows("Recebido1")[0]
@@ -463,9 +502,98 @@ class TelegramNarrativeContractTest(unittest.TestCase):
                 row, state, "Mensagem ofensiva", "fake-model"
             )
         self.assertTrue(first["active"])
-        self.assertEqual(first["attempts"], 1)
+        self.assertEqual(first["attempts"], 0)
         self.assertFalse(exhausted)
         self.assertEqual(state["last_emotional_assessment"]["violation"], True)
+
+    def _loop_rows(self, limit=3):
+        rows = _rows("Recebido1", conditional=False)
+        rows[0].update({
+            "negative_prompt": "Não ofender Mary.",
+            "hurt_style": "Mary estabelece limites.",
+            "initial_description": "Contexto da origem.",
+            "instant_memory": "Memória da origem.",
+            "permanent_memory": "Memória global.",
+            "physical_memory": "Descrição física.",
+            "revelation_policy": "Não revelar o segredo.",
+            "_emotional_loop_row": {
+                "order": 0,
+                "speech_guide": (
+                    f"LIMITE_INTERACOES={limit}. "
+                    "Mary fala com calma na primeira tentativa. "
+                    "Mary impõe limites na segunda tentativa. "
+                    "Mary encerra na terceira tentativa."
+                ),
+            },
+        })
+        return rows
+
+    def test_emotional_loop_progression_preserves_cursor_and_context(self):
+        for incoming in (False, True):
+            for limit in (3, 4):
+                with self.subTest(incoming=incoming, limit=limit):
+                    rows = self._loop_rows(limit)
+                    state = _state(incoming=incoming)
+                    with patch.object(tg, "_emotional_assessment", return_value={"violation": True}), \
+                         patch.object(tg, "_generate", return_value="Resposta emocional.") as generate, \
+                         patch.object(tg, "_send_confirmed_message", return_value={"result": {"message_id": 70}}), \
+                         patch.object(tg, "_audit_event"):
+                        for attempt in range(limit + 1):
+                            self.assertTrue(tg._send_emotional_reply(
+                                rows[0], rows, state, 123, "fake-model", "Sem reparação."))
+                            self.assertEqual(state["loop"]["attempts"], attempt)
+                            self.assertEqual(state["loop"]["max_attempts"], limit)
+                            self.assertEqual(state["index"], 0)
+                            active = generate.call_args.args[0]
+                            self.assertEqual(active["order"], 0)
+                            for key in ("initial_description", "instant_memory",
+                                        "permanent_memory", "physical_memory", "revelation_policy"):
+                                self.assertEqual(active[key], rows[0][key])
+                            stage = ("manifesta a contrariedade" if attempt == 0 else
+                                     "terceira tentativa" if attempt == limit else
+                                     "primeira tentativa" if attempt == 1 else "segunda tentativa")
+                            self.assertIn(stage, active["speech_guide"])
+                            self.assertEqual(state["status"],
+                                             "rejected" if attempt == limit else "active")
+                    self.assertEqual(state["outcome"], "LOOP_EXHAUSTED")
+
+    def test_emotional_loop_repair_requires_literal_evidence(self):
+        rows = self._loop_rows()
+        state = _state(incoming=True)
+        with patch.object(tg, "_emotional_assessment", return_value={"violation": True}):
+            _, state["loop"], _ = tg._prepare_emotional_row(
+                rows[0], state, "Ofensa.", "fake-model")
+        with patch.object(tg, "_emotional_assessment",
+                          return_value={"forgiven": True, "repair_evidence": "Peço desculpas."}):
+            _, state["loop"], exhausted = tg._prepare_emotional_row(
+                rows[0], state, "Não fiz nada.", "fake-model")
+            self.assertTrue(state["loop"]["active"])
+            self.assertEqual(state["loop"]["attempts"], 1)
+            self.assertFalse(exhausted)
+            self.assertFalse(tg._send_emotional_reply(
+                rows[0], rows, state, 123, "fake-model", "Peço desculpas."))
+        self.assertEqual(state["loop"], {"active": False, "attempts": 0})
+        self.assertEqual(state["index"], 0)
+        with patch.object(tg, "_generate", return_value="Vamos continuar."), \
+             patch.object(tg, "_send_confirmed_message", return_value={"result": {"message_id": 70}}), \
+             patch.object(tg, "_audit_event"):
+            tg._send_line(rows, state, 123, "fake-model", "Peço desculpas.")
+        self.assertEqual(state["index"], 1)
+
+    def test_emotional_send_failure_does_not_consume_attempt(self):
+        rows = self._loop_rows()
+        state = _state(incoming=True)
+        with patch.object(tg, "_emotional_assessment", return_value={"violation": True}):
+            _, state["loop"], _ = tg._prepare_emotional_row(
+                rows[0], state, "Ofensa.", "fake-model")
+            with patch.object(tg, "_generate", return_value="Resposta emocional."), \
+                 patch.object(tg, "_send_confirmed_message", side_effect=RuntimeError("offline")):
+                with self.assertRaises(RuntimeError):
+                    tg._send_emotional_reply(rows[0], rows, state, 123,
+                                             "fake-model", "Sem reparação.")
+        self.assertEqual(state["loop"]["attempts"], 0)
+        self.assertEqual(state["index"], 0)
+        self.assertEqual(state["history"], [])
 
     def test_no_offense_does_not_activate_loop(self):
         row = _rows("Recebido1")[0]
