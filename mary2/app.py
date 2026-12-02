@@ -63,6 +63,7 @@ from chapters import (
 )
 from director import direct_scene
 from direct_semantic_director import validate_direct_semantic_turn
+from emotional_contract import assessment_messages, normalize_assessment, conflict_snapshot, literal_evidence
 from conversation_state import analyze_mary_move, normalize_conversation_state
 from input_router import parse_user_input
 from direct_script import (
@@ -3221,61 +3222,22 @@ if user_text:
                     revelation_policy=str(understanding_row.get("revelation_policy", "") or ""),
                 )
             assessment = {}
-            # O LOOP só é habilitado quando há uma linha LOOP autoral e
-            # um critério de contrariedade definido na planilha. Não existe
-            # motivo emocional presumido pelo código.
-            # Roteiros antigos sem linha LOOP conservam a avaliação emocional
-            # legada; capítulos com LOOP podem declarar os critérios por linha.
-            has_emotional_policy = bool(
-                (negative_rule and wounded_style)
-                or (loop_direction and (negative_rule or wounded_style))
-            )
+            # Proteções universais também valem sem critério circunstancial.
+            has_emotional_policy = True
             if has_emotional_policy and dialogue_text.strip() and not (automatic_direct_turn or blocked_direct_turn):
                 try:
                     assessment_raw = chat(
                         api_key=api_key, model=director_model, fallback_model=fallback,
-                        temperature=0.0, max_tokens=350, call_type="EMOTION_CLASSIFIER",
-                        messages=[
-                            {"role": "system", "content": (
-                                "Você é um classificador de fatos emocionais de uma cena ficcional. "
-                                "Não decida como Mary deve falar, agir, perdoar ou encerrar a cena. "
-                                "Compare a fala atual com as expectativas, os limites e as condições "
-                                "autorais da LINHA ATIVA e da LINHA LOOP informadas abaixo. "
-                                "Retorne APENAS JSON com violation, frustration, repair_attempt, "
-                                "forgiven, rejected (booleanos), reason (texto), speaker (nome de "
-                                "quem realmente falou; vazio se incerto) e repair_evidence "
-                                "(trecho LITERAL da fala atual, ou vazio). "
-                                "violation=true somente se a fala afronta limites explícitos da planilha. "
-                                "frustration=true somente se contraria expectativa concreta prevista "
-                                "pela situação ou por ORGULHO FERIDO; nunca invente uma expectativa. "
-                                "Não confunda recusa pontual com rejeição pessoal definitiva: "
-                                "rejected=true apenas quando há rejeição clara da aproximação pessoal. "
-                                "Uma recusa cordial pode ou não contrariar Mary, conforme a planilha. "
-                                "Humor, brincadeira e disponibilidade não são automaticamente desrespeito. "
-                                "No LOOP, repair_attempt identifica tentativa concreta de reparar; "
-                                "forgiven=true apenas se a fala oferece evidência suficiente de reparação "
-                                "conforme a direção autoral do LOOP e o conflito estabelecido. "
-                                "Não invente perdão; não exija fórmula fixa de desculpas. "
-                                "Não atribua atos de um personagem a outro. A saída deve representar "
-                                "somente o que o interlocutor fez e o que o contrato autoral permite concluir."
-                            )},
-                            {"role": "user", "content": (
-                                "ORGULHO FERIDO DA LINHA DE ORIGEM: " + wounded_style +
-                                "\\nPROMPT NEGATIVO DA LINHA DE ORIGEM: " + negative_rule +
-                                "\\nORIENTAÇÃO AUTORAL DO LOOP: " + loop_direction +
-                                "\\nORGULHO FERIDO DA LINHA LOOP: " + loop_hurt_rule +
-                                "\\nLIMITES DA LINHA LOOP: " + loop_negative_rule +
-                                "\\nMEMÓRIA LOCAL: " + str(understanding_row.get("instant_memory", "") or "") +
-                                "\\nINTERLOCUTOR REGISTRADO: " + active_interlocutor +
-                                "\\nCOMPREENSÃO DA FALA: " + str(direct_interpretation.get("literal_meaning", "") or "") +
-                                "\\nESTADO: " + json.dumps(emotion, ensure_ascii=False) +
-                                "\\nCONTEXTO: " + previous_mary_text[-1000:] +
-                                "\\nUSUÁRIO: " + dialogue_text
-                            )},
-                        ],
+                        temperature=0.0, max_tokens=650, call_type="EMOTION_CLASSIFIER",
+                        messages=assessment_messages(
+                            authored_trigger_row, loop_authorial_row, loop_snapshot or {},
+                            messages_before_turn, dialogue_text, active_interlocutor,
+                            facts=recent_user_facts,
+                            interpretation=str(direct_interpretation.get("literal_meaning", "") or ""),
+                            previous_mary=previous_mary_text,
+                        ),
                     )
-                    found = re.search(r"\{[\s\S]*\}", str(assessment_raw or ""))
-                    assessment = json.loads(found.group(0)) if found else {}
+                    assessment = normalize_assessment(assessment_raw, dialogue_text)
                     # Estados emocionais pertencem ao personagem que os provocou,
                     # não a todos os participantes da cena. Preserva o legado
                     # quando a autoria da fala atual for incerta.
@@ -3314,8 +3276,7 @@ if user_text:
                         emotional_notice = ("Mary ficou contrariada com a situação." if assessment.get("frustration")
                                             and not assessment.get("violation") else "Mary ficou decepcionada com sua atitude.")
                     elif (emotion.get("hurt") and assessment.get("forgiven") is True
-                          and len(str(assessment.get("repair_evidence", "") or "").strip()) >= 5
-                          and str(assessment.get("repair_evidence", "") or "").strip().casefold() in dialogue_text.casefold()):
+                          and literal_evidence(assessment.get("repair_evidence"), dialogue_text)):
                         # Reconciliação validada encerra mágoa e rejeição anteriores
                         # APENAS para este interlocutor, sem apagar o histórico.
                         emotion["hurt"] = False
@@ -3351,7 +3312,8 @@ if user_text:
                              "negative_rule": negative_rule,
                              "origin_instant_memory": str(authored_trigger_row.get("instant_memory", "") or ""),
                              "origin_revelation_policy": str(authored_trigger_row.get("revelation_policy", "") or ""),
-                             "origin_initial_description": str(authored_trigger_row.get("initial_description", "") or "")})
+                             "origin_initial_description": str(authored_trigger_row.get("initial_description", "") or ""),
+                             **conflict_snapshot(authored_trigger_row, assessment)})
                 # A linha já respondida pode ter avançado pelo registro normal.
                 # Nunca consumir uma missão ainda não emitida só por ativar o LOOP.
             if loop.get("active"):
@@ -3369,6 +3331,7 @@ if user_text:
                     loop["active"] = False
                     loop["attempts"] = 0
                     loop["exhausted"] = False
+                    narrative_state["direct_emotional_ending_blocked"] = False
                     direct_row = current_direct_row(direct_rows, direct_state)
                     if not direct_row or is_automatic_direct_row(direct_row) or is_blocked_direct_row(direct_row):
                         origin = next((item for item in direct_rows if int(item.get("order", 0)) == int(loop.get("origin_order", 0))), {})
@@ -3395,6 +3358,7 @@ if user_text:
                         "physical_memory": direct_rows[0].get("physical_memory", "") if direct_rows else "",
                         "negative_prompt": negative_rule,
                         "hurt_style": wounded_style,
+                        "conflict_reason": loop.get("conflict_reason", ""),
                     }
                     direct_row = resolve_hurt_loop_row(
                         loop_row, origin, int(loop.get("attempts", 0)), max_attempts,

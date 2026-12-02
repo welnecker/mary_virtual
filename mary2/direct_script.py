@@ -176,7 +176,18 @@ def resolve_hurt_loop_row(
         stage = "Interpretar: " + (" ".join(selected) or defaults[step])
         stage += (" Encerre a interação nesta tentativa." if terminal
                   else " Não encerre nem presuma reconciliação nesta tentativa.")
+    reason = _clean(origin.get("conflict_reason"))
+    stage += (
+        " Comunique o motivo concreto original, sem inventar exigências, "
+        "intenções ou novos conflitos. Não exigir desculpas formais. "
+        "Não declarar perdão enquanto o LOOP estiver ativo; não negociar "
+        "limites como condição de reconciliação."
+    )
+    if reason:
+        stage += " Motivo original (referência, não texto literal): " + reason
     resolved["speech_guide"] = stage
+    resolved["emotional_loop_active"] = True
+    resolved["emotional_conflict_reason"] = reason
     return resolved
 
 

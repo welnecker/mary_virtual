@@ -374,6 +374,11 @@ def validate_direct_semantic_turn(
             if _clean(mary_thought)
             else ""
         )
+        + ("\n\nLOOP ATIVO: a fala deve comunicar ou manter o motivo original "
+           "sem novas cobranças, sem anunciar perdão ou retomada antes de reparação "
+           "validada. Se contradisser esse estado, marque coerencia_conversacional.ok=false "
+           "e indique a correção. Motivo original: "
+           + _clean(row.get("emotional_conflict_reason")) if row.get("emotional_loop_active") else "")
         + "\n\nTAREFA — avalie os critérios separadamente, sem reescrever Mary.\n"
         + (
             "A) INTERPRETAR: a palavra é seletor, não fala obrigatória. Verifique se Mary interpreta a linha e sua direção autoral sem exigir palavras literais. Registre em objetivos_guia apenas 'interpretar a situação local'. "

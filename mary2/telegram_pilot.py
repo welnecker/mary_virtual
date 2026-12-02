@@ -24,6 +24,7 @@ from direct_script import (
     mark_direct_line_emitted,
 )
 from direct_semantic_director import validate_direct_semantic_turn
+from emotional_contract import assessment_messages, normalize_assessment, conflict_snapshot, literal_evidence
 from user_understanding_audit import analyze_user_understanding
 from conversation_state import normalize_conversation_state
 from openrouter_client import chat
@@ -511,61 +512,19 @@ def _emotional_assessment(
     row: dict, loop_state: dict, user_text: str, history: list[dict],
     model: str, interlocutor: str = "interlocutor",
 ) -> dict:
-    """Mesma interpretação dos critérios autorais do motor direto; sem gatilhos fixos."""
+    """Contrato compartilhado, com histórico cronológico da chamada."""
     author_loop = dict(row.get("_emotional_loop_row") or {})
     if not user_text.strip() or not author_loop:
         return {}
-    negative = str(loop_state.get("negative_rule") or row.get("negative_prompt") or "")
-    hurt = str(loop_state.get("hurt_style") or row.get("hurt_style") or "")
-    loop_guide = str(author_loop.get("speech_guide") or "")
-    if not (negative or hurt):
-        return {}
-    recent = "\n".join(
-        str(item.get("role", "")) + ": " + str(item.get("content", ""))
-        for item in history
-    )
     raw = chat(
         api_key=_secret("OPENROUTER_API_KEY"),
         model=_secret("MARY_DIRECTOR_MODEL") or model,
-        messages=[
-            {"role": "system", "content": (
-                "Você é o mesmo classificador de fatos emocionais do roteiro direto "
-                "Mary Core 2. Compare apenas a fala atual com as condições autorais "
-                "de PROMPT NEGATIVO, ORGULHO FERIDO e LOOP. "
-                "Responda APENAS JSON com booleanos violation, frustration, "
-                "repair_attempt, forgiven, rejected e texto repair_evidence. "
-                "violation=true somente se afrontar limites explícitos; "
-                "frustration=true somente se contrariar expectativa concreta autoral. "
-                "Não trate humor, pedido educado de atenção, tentativa de "
-                "conversar, negociação respeitosa, recusa cordial ou despedida "
-                "como ofensa automática. A vontade de Mary de desligar não "
-                "transforma, por si só, uma insistência educada em agressão. "
-                "frustration exige uma expectativa concreta expressa na linha "
-                "e descumprimento relevante, não mero desacordo. "
-                "rejected exige rejeição pessoal inequívoca. "
-                "forgiven=true somente após evidência concreta de reparação "
-                "relacionada ao conflito, citada literalmente em repair_evidence. "
-                "Não force perdão nem invente fatos ou condições."
-            )},
-            {"role": "user", "content": (
-                "PROMPT NEGATIVO DE ORIGEM: " + negative +
-                "\nORGULHO FERIDO DE ORIGEM: " + hurt +
-                "\nFALA-GUIA DO LOOP: " + loop_guide +
-                "\nCONTEXTO CRONOLÓGICO DA CHAMADA:\n" + recent +
-                "\nLOOP ATIVO: " + str(bool(loop_state.get("active"))) +
-                "\nINTERLOCUTOR DA CHAMADA: " + interlocutor + "\nÚLTIMA MENSAGEM: " + user_text
-            )},
-        ],
-        temperature=0, call_type="TELEGRAM_EMOTION",
+        fallback_model=_secret("MARY_FALLBACK_MODEL") or None,
+        messages=assessment_messages(row, author_loop, loop_state, history,
+                                     user_text, interlocutor),
+        temperature=0, max_tokens=650, call_type="TELEGRAM_EMOTION",
     )
-    match = re.search(r"\{[\s\S]*\}", str(raw or ""))
-    if not match:
-        raise RuntimeError("Diretor emocional sem JSON. Mensagem ainda pendente.")
-    try:
-        parsed = json.loads(match.group(0))
-    except ValueError as exc:
-        raise RuntimeError("Diretor emocional retornou JSON inválido.") from exc
-    return parsed if isinstance(parsed, dict) else {}
+    return normalize_assessment(raw, user_text)
 
 
 def _prepare_emotional_row(
@@ -583,9 +542,8 @@ def _prepare_emotional_row(
     repairing = (
         bool(loop.get("active"))
         and assessment.get("forgiven") is True
-        and isinstance(assessment.get("repair_evidence"), str)
-        and len(assessment["repair_evidence"].strip()) >= 5
-        and assessment["repair_evidence"].strip().casefold() in user_text.casefold()
+        and literal_evidence(assessment.get("repair_evidence"), user_text)
+        and not any(assessment.get(k) is True for k in ("violation", "frustration", "rejected"))
     )
     if repairing:
         loop = {"active": False, "attempts": 0}
@@ -609,10 +567,7 @@ def _prepare_emotional_row(
             "negative_rule": str(row.get("negative_prompt") or ""),
             "hurt_style": str(row.get("hurt_style") or ""),
             "origin_order": int(row.get("order") or 0),
-            "origin_context": {key: str(row.get(key) or "") for key in (
-                "instant_memory", "initial_description", "revelation_policy",
-                "permanent_memory", "physical_memory", "negative_prompt", "hurt_style",
-            )},
+            **conflict_snapshot(row, assessment),
         }
     if not loop.get("active"):
         return row, loop, False
@@ -620,6 +575,7 @@ def _prepare_emotional_row(
     if not just_activated:
         loop["attempts"] = min(max_attempts, int(loop.get("attempts", 0)) + 1)
     origin = dict(loop.get("origin_context") or row)
+    origin["conflict_reason"] = loop.get("conflict_reason", "")
     resolved = resolve_hurt_loop_row(guide, origin, int(loop["attempts"]), max_attempts)
     return resolved, loop, loop["attempts"] >= max_attempts
 
