@@ -1,42 +1,29 @@
 """Cabeçalhos autorais de transição: apresentação determinística, sem LLM."""
 import re
 
-# Convenção: TEMPO — LOCAL: descrição. Aceita também hífen simples.
-# Um marcador temporal explícito evita interpretar hífens de prosa como títulos.
-_TIME = re.compile(
-    r"^(?:na\s+|no\s+|ao\s+|às?\s+)?(?:"
-    r"manhã|tarde|noite|madrugada|meio-dia|meia-noite|"
-    r"dia\s+seguinte|outro\s+dia|"
-    r"domingo|segunda(?:-feira)?|terça(?:-feira)?|quarta(?:-feira)?|"
-    r"quinta(?:-feira)?|sexta(?:-feira)?|sábado|"
-    r"(?:alguns?\s+|poucos?\s+)?(?:minutos?|horas?|dias?)\s+depois|"
-    r"\d{1,2}(?:h\d{0,2}|:\d{2}|\s+horas?))\b",
-    re.IGNORECASE,
-)
-_SEP = r"(?:\s*[—–]\s*|\s*-\s*)"
+# Dois-pontos internos de horários (19:00, 07:30) não delimitam cabeçalhos.
+_DELIMITER = re.compile(r"(?<!\d):|:(?!\d)")
+_LEGACY = re.compile(r"^(.+?)\s+[-—–]\s+(.+?)\s+[-—–]\s+(\S.*)$")
 
 
 def transition_heading(description):
-    """Extrai somente um cabeçalho explícito; não infere mudanças na prosa."""
-    text = str(description or "").strip().split("\n", 1)[0]
-    if not _TIME.match(text):
-        return ""
-    # Horário HH:MM não é o separador do cabeçalho.
-    match = re.match(r"^(.{1,75}?)(?:\s*[—–]\s*|\s+-\s+)([^:]{1,120}):\s*(\S.*)$", text)
-    if match is None:
-        match = re.match(r"^(.{1,75}?)-([^:]{1,120}):\s*(\S.*)$", text)
-    if match is None:
-        # Compatibilidade: TEMPO - LOCAL - descrição (separadores com espaços).
-        match = re.match(r"^(.{1,75}?)\s+[-—–]\s+(.{1,120}?)\s+[-—–]\s+(\S.*)$", text)
-    if match is None:
-        return ""
-    when, where, _body = (part.strip() for part in match.groups())
-    # Não separar o hífen interno de segunda-feira, meio-dia etc.
-    if where.casefold().startswith(("feira ", "dia ", "noite ")):
-        return ""
-    if not when or not where or not _TIME.match(when):
-        return ""
-    return f"{when} — {where}"
+    """Tudo antes do primeiro dois-pontos autoral é o cabeçalho.
+    
+    Sem vocabulário obrigatório. Preserva a grafia escrita pelo autor.
+    O formato anterior com dois travessões espaçados continua aceito.
+    """
+    text = str(description or "").strip()
+    first_line = text.split("\n", 1)[0]
+    match = _DELIMITER.search(first_line)
+    if match:
+        heading = first_line[:match.start()].strip()
+        body = text[match.end():].strip()
+        return heading if heading and body else ""
+    # Compatibilidade com TEMPO - LOCAL - descrição.
+    legacy = _LEGACY.fullmatch(first_line)
+    if legacy:
+        return f"{legacy.group(1).strip()} — {legacy.group(2).strip()}"
+    return ""
 
 
 def new_transition_heading(row, records, chapter_instance_id):
