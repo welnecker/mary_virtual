@@ -64,6 +64,7 @@ from chapters import (
 from director import direct_scene
 from direct_semantic_director import validate_direct_semantic_turn
 from emotional_contract import assessment_messages, normalize_assessment, conflict_snapshot, literal_evidence
+from scene_transition import new_transition_heading
 from conversation_state import analyze_mary_move, normalize_conversation_state
 from input_router import parse_user_input
 from direct_script import (
@@ -4796,6 +4797,15 @@ if user_text:
             ).strip()
 
         caption = scene.get("scene_caption", "") if scene.get("show_caption") else ""
+        # Cabeçalho autoral, não ação gerada nem evidência para o Diretor.
+        # O registro já persiste caption em INTERACTIONS, sem coluna nova.
+        if script_mode == "direct_sheet":
+            transition = new_transition_heading(
+                direct_row, st.session_state.turn_records,
+                narrative.get("chapter_instance_id", ""),
+            )
+            if transition and transition not in str(caption or "").splitlines():
+                caption = "\n".join(filter(None, (transition, str(caption or "").strip())))
 
         turn_record = {
             "seq": 0,
