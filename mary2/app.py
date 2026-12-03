@@ -65,6 +65,7 @@ from director import direct_scene
 from direct_semantic_director import validate_direct_semantic_turn
 from emotional_contract import assessment_messages, normalize_assessment, conflict_snapshot, literal_evidence
 from scene_transition import new_transition_heading
+from sound_display import format_sound_markdown, format_sound_html
 from conversation_state import analyze_mary_move, normalize_conversation_state
 from input_router import parse_user_input
 from direct_script import (
@@ -309,12 +310,12 @@ def _initial_scene(script_id: str | None = None) -> dict:
 INITIAL_SCENE = _initial_scene()
 
 
-def _mary_display_text(text: str) -> str:
-    """Formata falas por personagem apenas na interface, sem tocar no histórico."""
-    return format_dialogue_paragraphs(text)
+def _mary_display_text(text: str, sounds=None) -> str:
+    """Formata falas e sons apenas na interface, sem tocar no histórico."""
+    return format_sound_markdown(format_dialogue_paragraphs(text), sounds)
 
 
-def _render_scene_action(text: str) -> None:
+def _render_scene_action(text: str, sounds=None) -> None:
     value = str(text or "").strip()
     if not value:
         return
@@ -323,7 +324,7 @@ def _render_scene_action(text: str) -> None:
             '<div style="margin:0.45rem 0 0.8rem; padding:0.68rem 0.85rem; '
             'border-radius:0.7rem; background:rgba(127,127,127,0.08); '
             'font-weight:650; line-height:1.5;">'
-            + html.escape(value)
+            + format_sound_html(value, sounds)
             + "</div>"
         ),
         unsafe_allow_html=True,
@@ -2311,18 +2312,18 @@ for record in st.session_state.turn_records:
                 _LOG.warning("Imagem de cena inválida %s: %s", scene_image.name, exc)
         with text_col:
             if record.get("mary_action"):
-                _render_scene_action(record["mary_action"])
+                _render_scene_action(record["mary_action"], record.get("inline_sounds"))
             with st.chat_message("assistant"):
                 if record.get("mary_intent"):
                     _render_mary_thought(record["mary_intent"])
-                st.markdown(_mary_display_text(record["mary_text"]))
+                st.markdown(_mary_display_text(record["mary_text"], record.get("inline_sounds")))
     else:
         if record.get("mary_action"):
-            _render_scene_action(record["mary_action"])
+            _render_scene_action(record["mary_action"], record.get("inline_sounds"))
         with st.chat_message("assistant"):
             if record.get("mary_intent"):
                 _render_mary_thought(record["mary_intent"])
-            st.markdown(_mary_display_text(record["mary_text"]))
+            st.markdown(_mary_display_text(record["mary_text"], record.get("inline_sounds")))
 
 
 if not st.session_state.turn_records:
@@ -4812,6 +4813,7 @@ if user_text:
             "caption": caption,
             "direction": scene_direction,
             "mary_action": direct_action_text if script_mode == "direct_sheet" else str(scene.get("mary_action", "") or "").strip(),
+            "inline_sounds": inline_sounds_from_guide(direct_row.get("speech_guide", "")) if script_mode == "direct_sheet" else [],
             "hook_resolution": str(scene.get("hook_resolution", "") or "").strip(),
             "mary_intent": mary_intent,
             "user_role": user_role,

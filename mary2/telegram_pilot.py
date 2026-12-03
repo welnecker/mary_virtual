@@ -27,6 +27,8 @@ from direct_script import (
 )
 from direct_semantic_director import validate_direct_semantic_turn
 from scene_images import find_scene_image
+from direct_script import inline_sounds_from_guide
+from sound_display import telegram_sound_entities
 from emotional_contract import assessment_messages, normalize_assessment, conflict_snapshot, literal_evidence
 from user_understanding_audit import analyze_user_understanding
 from conversation_state import normalize_conversation_state
@@ -350,9 +352,12 @@ def _suggestion_markup(row: dict | None) -> dict:
     }
 
 
-def _send_confirmed_message(chat_id: int, speech: str, suggestion_row: dict | None = None) -> dict:
+def _send_confirmed_message(chat_id: int, speech: str, suggestion_row: dict | None = None, *, sound_row: dict | None = None) -> dict:
     try:
         payload = {"chat_id": chat_id, "text": speech}
+        entities = telegram_sound_entities(speech, inline_sounds_from_guide((sound_row or {}).get("speech_guide", "")))
+        if entities:
+            payload["entities"] = entities
         markup = _suggestion_markup(suggestion_row)
         if markup:
             payload["reply_markup"] = markup
@@ -648,7 +653,7 @@ def _send_emotional_reply(
         incoming=bool(state.get("incoming")),
         interlocutor=str(state.get("interlocutor") or ""), memory=memory,
     )
-    reply = _send_confirmed_message(chat_id, speech, emotional_row if not exhausted else None)
+    reply = _send_confirmed_message(chat_id, speech, emotional_row if not exhausted else None, sound_row=emotional_row)
     state["last_message_id"] = int(reply.get("result", {}).get("message_id", 0) or 0)
     state["history"].append({"role": "user", "content": user_text})
     state["history"].append({"role": "assistant", "content": speech})
@@ -713,7 +718,7 @@ def _send_line(
     )
     # A próxima entrada será interpretada na próxima linha do sub-roteiro.
     suggestion_row = rows[index + 1] if not is_final else None
-    result = _send_confirmed_message(chat_id, speech, suggestion_row)
+    result = _send_confirmed_message(chat_id, speech, suggestion_row, sound_row=row)
     mark_direct_line_emitted(direct_state, row, rows)
     state["direct_script"] = deepcopy(direct_state)
     state.update(memory)

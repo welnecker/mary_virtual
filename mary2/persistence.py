@@ -63,6 +63,14 @@ NARRATIVE_CORRECTION_HEADERS = [
     "narration_leak", "rejection_reason", "status", "published",
 ]
 
+def _decode_inline_sounds(raw):
+    try:
+        values = json.loads(str(raw or "[]"))
+        return [item for item in values if isinstance(item, str)] if isinstance(values, list) else []
+    except (ValueError, TypeError):
+        return []
+
+
 INTERACTION_HEADERS = [
     "run_id",
     "seq",
@@ -86,6 +94,7 @@ INTERACTION_HEADERS = [
     "image_script_name",
     "image_order",
     "image_hurt",
+    "inline_sounds_json",
 ]
 
 
@@ -930,6 +939,7 @@ def save_turn(
             str(turn_record.get("image_script_name", "") or ""),
             int(turn_record.get("image_order", 0) or 0),
             "TRUE" if turn_record.get("image_hurt", False) else "FALSE",
+            json.dumps(turn_record.get("inline_sounds") or [], ensure_ascii=False),
         ],
         value_input_option="RAW",
     )
@@ -1546,6 +1556,7 @@ def load_latest_run(
             "image_script_name": str(item.get("image_script_name", "") or ""),
             "image_order": int(item.get("image_order", 0) or 0),
             "image_hurt": str(item.get("image_hurt", "") or "").strip().upper() in {"TRUE", "1"},
+            "inline_sounds": _decode_inline_sounds(item.get("inline_sounds_json")),
         }
         turn_records.append(record)
 
