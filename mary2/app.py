@@ -3427,6 +3427,22 @@ if user_text:
                 except Exception as understanding_audit_exc:
                     st.session_state.audit_error = str(understanding_audit_exc)
 
+            # A identidade do jogador é independente do modo da linha. O mesmo
+            # nome segue ao Redator e a todas as validações, inclusive retries.
+            # O modo automático delega apenas as falas previstas na FALA-GUIA;
+            # não altera o papel persistido para a próxima linha manual.
+            selected_role = str(user_role or "").strip()
+            selected_character = scene_for_director.get("temporary_character", {})
+            if not isinstance(selected_character, dict):
+                selected_character = {}
+            direct_user_character = (
+                str(selected_character.get("name", "") or "").strip()
+                if selected_role.upper() == "PERSONAGEM_DA_CENA"
+                else selected_role
+            )
+            if not direct_user_character and selected_role.upper() == "PERSONAGEM_DA_CENA":
+                direct_user_character = "Personagem da cena"
+
             current_chapter_prompt = build_direct_writer_prompt(
                 row=direct_row,
                 all_rows=direct_rows,
@@ -3437,9 +3453,7 @@ if user_text:
                 previous_mary_text=previous_mary_text,
                 previous_conversation_state=previous_conversation_state,
                 active_interlocutor=active_interlocutor,
-                character_name=str(
-                    scene_for_director.get("temporary_character", {}).get("name", "") or ""
-                ),
+                character_name=direct_user_character,
                 handoff_text=direct_handoff_text,
             )
             current_chapter_prompt += "\n\n" + HUMANIZER_INTERPRETATIVO
@@ -3770,6 +3784,7 @@ if user_text:
                 and direct_row
             ):
                 direct_validation = validate_direct_semantic_turn(
+                    user_character=direct_user_character,
                     api_key=api_key,
                     model=director_model,
                     fallback_model=fallback,
@@ -3822,6 +3837,7 @@ if user_text:
                     # não deve prolongar artificialmente a linha.
                     # Repete somente a validação; a fala de Mary não é regenerada.
                     direct_validation = validate_direct_semantic_turn(
+                        user_character=direct_user_character,
                         api_key=api_key,
                         model=director_model,
                         fallback_model=fallback,
@@ -3917,6 +3933,7 @@ if user_text:
                             "A correção de continuidade não produziu fala verbal limpa de Mary."
                         )
                     direct_validation = validate_direct_semantic_turn(
+                        user_character=direct_user_character,
                         api_key=api_key,
                         model=director_model,
                         fallback_model=fallback,
@@ -3966,6 +3983,7 @@ if user_text:
                     style_answer = sanitize_mary_output(style_speech)
                     if (style_answer or parse_mary_components(style_raw)["action"]) and not looks_like_action_narration(style_speech):
                         style_validation = validate_direct_semantic_turn(
+                            user_character=direct_user_character,
                             api_key=api_key, model=director_model,
                             fallback_model=fallback, row=direct_row,
                             interpretation=direct_interpretation,
@@ -4056,6 +4074,7 @@ if user_text:
                             "A correção de revelação não produziu fala verbal limpa de Mary."
                         )
                     direct_validation = validate_direct_semantic_turn(
+                        user_character=direct_user_character,
                         api_key=api_key,
                         model=director_model,
                         fallback_model=fallback,
@@ -4139,6 +4158,7 @@ if user_text:
                             "A correção factual não produziu fala verbal limpa de Mary."
                         )
                     direct_validation = validate_direct_semantic_turn(
+                        user_character=direct_user_character,
                         api_key=api_key,
                         model=director_model,
                         fallback_model=fallback,
@@ -4188,6 +4208,7 @@ if user_text:
                     scene_answer = sanitize_mary_output(scene_speech)
                     if (scene_answer or parse_mary_components(scene_raw)["action"]) and not looks_like_action_narration(scene_speech):
                         scene_validation = validate_direct_semantic_turn(
+                            user_character=direct_user_character,
                             api_key=api_key, model=director_model,
                             fallback_model=fallback, row=direct_row,
                             interpretation=direct_interpretation,
@@ -4234,6 +4255,7 @@ if user_text:
                             "Linha automática sem resposta válida após correção interna; nada foi publicado."
                         )
                     auto_validation = validate_direct_semantic_turn(
+                        user_character=direct_user_character,
                         api_key=api_key, model=director_model, fallback_model=fallback,
                         row=direct_row, interpretation=direct_interpretation,
                         mary_text=auto_speech, mary_thought=("" if thought_disabled else auto_parts["thought"]),
@@ -4272,6 +4294,7 @@ if user_text:
                         last_speech = sanitize_mary_output(last_parts["speech"])
                         if (last_speech or last_parts["action"]) and not looks_like_action_narration(last_speech):
                             last_validation = validate_direct_semantic_turn(
+                                user_character=direct_user_character,
                                 api_key=api_key, model=director_model, fallback_model=fallback,
                                 row=direct_row, interpretation=direct_interpretation,
                                 mary_text=last_speech, mary_thought=("" if thought_disabled else last_parts["thought"]),
