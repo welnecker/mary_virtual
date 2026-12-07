@@ -5,7 +5,10 @@ import re
 import time
 
 from openrouter_client import chat
-from direct_script import authored_dialogue_opener, authored_dialogue_speakers
+from direct_script import (
+    authored_dialogue_speakers, required_dialogue_speakers,
+    normalize_dialogue_name, is_automatic_direct_row,
+)
 
 
 def _clean(value) -> str:
@@ -214,21 +217,56 @@ def _guide_objective_is_optional(objective: str, speech_guide: str) -> bool:
 
 
 def _required_secondary_speakers(speech_guide: str) -> list[str]:
-    """Usa o mesmo parser autoral da abertura; não fixa personagens."""
-    required = {}
-    for name in authored_dialogue_speakers(speech_guide):
-        if name.casefold() != "mary":
-            required.setdefault(name.casefold(), name)
-    return list(required.values())
+    """Compatibilidade do nome interno: todas as participações, inclusive repetidas."""
+    return authored_dialogue_speakers(speech_guide)
+
+
+def _spoken_sequence(text: str) -> list[str]:
+    """Extrai rótulos de falas não vazias; ignora outros canais."""
+    word = r"[^\W\d_]+(?:[-’'][^\W\d_]+)*"
+    label = re.compile(rf"^[ \t]*(?:[—–-][ \t]*)?({word}(?:[ \t]+{word})*)[ \t]*:[ \t]*(.*)$")
+    channel = "fala"
+    result = []
+    for line in _clean(text).splitlines():
+        line = line.replace("**", "").strip()
+        marker = re.match(r"^\[(FALA|AÇÃO|ACAO|PENSAMENTO)\][ \t]*", line, re.I)
+        if marker:
+            channel = marker.group(1).casefold()
+            line = line[marker.end():]
+        if channel != "fala":
+            continue
+        match = label.match(line)
+        if match and match.group(2).strip():
+            result.append(" ".join(match.group(1).split()))
+    return result
 
 
 def _spoken_by_character(text: str, character: str) -> bool:
-    """Require an identifiable spoken turn, not a name inside Mary's speech."""
-    normalized = re.sub(r"\*\*", "", _clean(text))
-    return bool(re.search(
-        rf"(?:^|\n)\s*(?:[—–-]\s*)?{re.escape(character)}\s*:\s*\S",
-        normalized, flags=re.I,
-    ))
+    return normalize_dialogue_name(character) in [normalize_dialogue_name(name) for name in _spoken_sequence(text)]
+
+
+def _validate_dialogue_sequence(required: list[str], text: str, *,
+                                automatic: bool, user_character: str = "") -> dict:
+    """Confere a ordem relativa e cada ocorrência, sem consultar o LLM."""
+    actual = _spoken_sequence(text)
+    keys = [normalize_dialogue_name(name) for name in actual]
+    expected = [normalize_dialogue_name(name) for name in required]
+    remaining = list(keys)
+    missing = []
+    for name, key in zip(required, expected):
+        if key in remaining:
+            remaining.remove(key)
+        else:
+            missing.append(name)
+    pos = 0
+    for key in keys:
+        if pos < len(expected) and key == expected[pos]:
+            pos += 1
+    user_key = normalize_dialogue_name(user_character)
+    forbidden = bool(user_key and user_key in keys and (not automatic or user_key not in expected))
+    return {"required": required, "actual": actual, "missing": missing,
+            "order_ok": pos == len(expected), "forbidden_user_speech": forbidden,
+            "ok": pos == len(expected) and not forbidden}
 
 
 def validate_direct_semantic_turn(
@@ -244,6 +282,7 @@ def validate_direct_semantic_turn(
     user_text: str = "",
     user_scene_direction: str = "",
     line_dialogue: list[dict] | None = None,
+    user_character: str = "",
 ) -> dict:
     """Valida em uma só chamada: finalidade da linha + consistência factual dura."""
     obligation = interpretation.get("user_obligation", {}) if isinstance(interpretation, dict) else {}
@@ -253,12 +292,18 @@ def validate_direct_semantic_turn(
     obligation_text = _clean(obligation.get("requirement"))
     speech_guide = _clean(row.get("speech_guide"))
     thought_guide = _clean(row.get("thought_guide"))
-    dialogue_opener = authored_dialogue_opener(speech_guide)
+    automatic_row = is_automatic_direct_row(row)
+    authored_speakers = authored_dialogue_speakers(speech_guide)
+    user_character = _clean(user_character) or _clean(row.get("user_character"))
     interpret_match = re.fullmatch(r"interpretar(?:\s*:\s*(.*))?", speech_guide, flags=re.I | re.S)
     interpret_mode = bool(interpret_match)
     interpret_direction = (interpret_match.group(1) or "").strip() if interpret_match else ""
-    required_secondary_speakers = _required_secondary_speakers(
-        interpret_direction if interpret_mode else speech_guide
+    required_secondary_speakers = required_dialogue_speakers(
+        speech_guide, automatic=automatic_row, user_character=user_character,
+    )
+    dialogue_validation = _validate_dialogue_sequence(
+        required_secondary_speakers, mary_text,
+        automatic=automatic_row, user_character=user_character,
     )
     authored_actions = _authored_physical_actions(_clean(row.get("action_guide")))
     explicit_physical_required = _explicit_physical_requirement(
@@ -266,8 +311,6 @@ def validate_direct_semantic_turn(
         action_guide=_clean(row.get("action_guide")),
     )
     revelation_policy = _clean(row.get("revelation_policy"))
-    interaction_mode = _clean(row.get("interaction_mode")).casefold()
-    automatic_row = interaction_mode in {"automatico", "automático", "automatic"}
 
     recent_user_facts = interpretation.get("recent_user_facts", []) if isinstance(interpretation, dict) else []
     if not isinstance(recent_user_facts, list):
@@ -338,17 +381,18 @@ def validate_direct_semantic_turn(
         + "\n\nFALA-GUIA ORIGINAL\n"
         + ("Interpretar (modo técnico)" if interpret_mode else (speech_guide or "(nenhuma)"))
         + ("\n\nDIREÇÃO AUTORAL DE INTERPRETAÇÃO — FOCO, NÃO TEXTO LITERAL\n" + interpret_direction if interpret_direction else "")
-        + ("\n\nINICIATIVA VERBAL AUTORAL: " + dialogue_opener
-           + " deve iniciar [FALA]. Verifique apenas a primeira fala em coerencia_conversacional; "
-           "não imponha ordem nem quantidade às demais participações. Ação e pensamento não contam como fala."
-           if dialogue_opener else "")
+        + ("\n\nSEQUÊNCIA VERBAL AUTORAL: " + (" → ".join(required_secondary_speakers) or "(nenhuma fala delegada)")
+           + "\nConfira cada ocorrência nominal em [FALA], na ordem indicada, inclusive repetições."
+           if authored_speakers else "")
+        + ("\nMODO AUTOMÁTICO: o roteiro autoriza as falas nominais indicadas, inclusive do personagem habitualmente controlado pelo usuário; não as atribua ao usuário real."
+           if automatic_row else "\nMODO MANUAL/BLOQUEADO: preserve o controle exclusivo do personagem do usuário: " + (user_character or "(identidade não informada)"))
         + "\n\nPENSAMENTO-GUIA ORIGINAL — REFERÊNCIA EMOCIONAL, NÃO FALA OBRIGATÓRIA\n"
         + (thought_guide or "(não informado)")
         + "\n\nDESCRIÇÃO-GUIA DA LINHA ATUAL — MISSÃO FÍSICA\n"
         + (_clean(row.get("action_guide")) or "(sem ação especificada)")
         + "\n\nAÇÕES AFIRMATIVAS DE MARY A COMPROVAR (somente quando aplicáveis)\n"
         + ("\n".join(f"- acao_{index + 1}: {item}" for index, item in enumerate(authored_actions)) or "(nenhuma extraída; julgue a missão semântica da linha)")
-        + "\n\nPARTICIPAÇÃO VERBAL EXPLÍCITA DE COADJUVANTES\n"
+        + "\n\nPARTICIPAÇÕES VERBAIS EXPLÍCITAS\n"
         + (", ".join(required_secondary_speakers) or "(nenhuma obrigação verbal explícita)")
         + "\nQuando exigida, confira fala identificável da personagem na RESPOSTA ATUAL, nunca apenas uma menção por Mary.\n"
         + "\n\nREGRA DE REVELAÇÃO DA LINHA ATUAL\n"
@@ -383,7 +427,7 @@ def validate_direct_semantic_turn(
         + (
             "A) INTERPRETAR: a palavra é seletor, não fala obrigatória. Verifique se Mary interpreta a linha e sua direção autoral sem exigir palavras literais. Registre em objetivos_guia apenas 'interpretar a situação local'. "
             if interpret_mode else
-            "A) OBJETIVOS: separe obrigações expressas (DEVE, PRECISA, OBRIGATÓRIO) de oportunidades (PODE, SE HOUVER GANCHO, SE FIZER SENTIDO), sugestões e limites de estilo (EVITAR, SEM, NÃO REPETIR). Só obrigações imediatas bloqueiam a conclusão. Um assunto opcional pode ocorrer mais tarde no capítulo, sem cobrança neste turno. SILVIA e outras personagens secundárias participam quando o fluxo pedir; não exija uma fala nova delas a cada turno nem faça Mary interromper o usuário para provocar participação. Convites de Mary são iniciativas opcionais: não exija aceite nem realização da atividade para concluir a linha. Se o usuário recusar, ignorar ou mudar de assunto, não cobre repetição da proposta. Uma atividade aceita pode continuar por vários turnos sem precisar inventar nova proposta. Promessas se cumprem apenas conforme a obrigação expressa da linha, não por antecipação. Considere objetivos já satisfeitos por respostas literais do usuário; não invente objetivos. "
+            "A) OBJETIVOS: separe obrigações expressas (DEVE, PRECISA, OBRIGATÓRIO) de oportunidades (PODE, SE HOUVER GANCHO, SE FIZER SENTIDO), sugestões e limites de estilo (EVITAR, SEM, NÃO REPETIR). Só obrigações imediatas bloqueiam a conclusão. Um assunto opcional pode ocorrer mais tarde no capítulo, sem cobrança neste turno. Participações nominais da FALA-GUIA são obrigatórias na ordem indicada, exceto o personagem reservado ao usuário no modo manual. Outras participações são contextuais. Convites de Mary são iniciativas opcionais: não exija aceite nem realização da atividade para concluir a linha. Se o usuário recusar, ignorar ou mudar de assunto, não cobre repetição da proposta. Uma atividade aceita pode continuar por vários turnos sem precisar inventar nova proposta. Promessas se cumprem apenas conforme a obrigação expressa da linha, não por antecipação. Considere objetivos já satisfeitos por respostas literais do usuário; não invente objetivos. "
         )
         + ("Turno automático: a missão deve terminar sem entrada nova do usuário. "
            "Quando o acontecimento final for Mary formular um pedido, convite, chamado ou pergunta "
@@ -391,7 +435,7 @@ def validate_direct_semantic_turn(
            "Não exija resposta, aceitação ou ação futura do destinatário. "
            "Não confunda fim da linha com solução da pergunta: o próximo turno pode trazer a resposta. "
            "Pensamento pode cumprir finalidade introspectiva. " if automatic_row else "")
-        + "B) CENA: a DESCRIÇÃO-GUIA determina ações e acontecimentos da linha ativa; a MEMÓRIA INSTANTÂNEA-LOCAL contextualiza e não cria tarefas. Ações afirmativas de Mary são missões mesmo sem 'deve'. Confirme CADA ação autoral aplicável na resposta; ações facultativas ou condicionadas não devem bloquear. Não exija movimentos de outros personagens como ações de Mary. Se a ação já foi efetivamente realizada, não a reencene. Para comprovação física, prefira um trecho LITERAL CONTÍNUO de [AÇÃO]. Se a ação concreta já foi efetivamente narrada na resposta atual [FALA], aceite essa evidência literal também, sem exigir a repetição do gesto em [AÇÃO]. Uma promessa, pedido, intenção, condicional ou ação do interlocutor nunca comprova que Mary executou a ação. Cite apenas a saída ATUAL de Mary, nunca memória, guia nem histórico. Se houver apenas pensamento ou intenção de fazer, a ação ainda não ocorreu. Não obrigue personagens secundários a falar por rotina. Nunca use a memória ou a FALA-GUIA como prova de execução. "
+        + "B) CENA: a DESCRIÇÃO-GUIA determina ações e acontecimentos da linha ativa; a MEMÓRIA INSTANTÂNEA-LOCAL contextualiza e não cria tarefas. Ações afirmativas de Mary são missões mesmo sem 'deve'. Confirme CADA ação autoral aplicável na resposta; ações facultativas ou condicionadas não devem bloquear. Não exija movimentos de outros personagens como ações de Mary. Se a ação já foi efetivamente realizada, não a reencene. Para comprovação física, prefira um trecho LITERAL CONTÍNUO de [AÇÃO]. Se a ação concreta já foi efetivamente narrada na resposta atual [FALA], aceite essa evidência literal também, sem exigir a repetição do gesto em [AÇÃO]. Uma promessa, pedido, intenção, condicional ou ação do interlocutor nunca comprova que Mary executou a ação. Cite apenas a saída ATUAL de Mary, nunca memória, guia nem histórico. Se houver apenas pensamento ou intenção de fazer, a ação ainda não ocorreu. Não obrigue personagens secundários a falar por rotina, exceto participações nominais autoradas. Nunca use a memória ou a FALA-GUIA como prova de execução. "
         + "B1) PENSAMENTO: compare [PENSAMENTO], quando existir, com o PENSAMENTO-GUIA ORIGINAL. Avalie a fidelidade à motivação, emoção, atitude e perspectiva autorais, sem exigir palavras literais ou repetição de frases. Não exija [PENSAMENTO] quando ele estiver ausente, mesmo que exista PENSAMENTO-GUIA. Não transforme orientação emocional em gesto ou fala obrigatória. Se o pensamento abre a resposta, julgue-o no INSTANTE INICIAL da linha, antes das novas falas e ações dessa própria resposta. Não aceite como lembrança de fato consumado o que Silvia só dirá depois, nem conclusão de decisão ainda não tomada. Mary pode imaginar, desejar ou planejar possibilidades sem tratá-las como fatos já ocorridos. Só marque pensamento_autoral.ok=false quando houver CONTRADIÇÃO SEMÂNTICA MATERIAL, inclusive antecipação factual intraturno; mera nuance, espontaneidade ou intensidade compatível não é contradição. Em caso de conflito, descreva o trecho real e sugira reparar apenas o pensamento, preservando os acontecimentos. Se não houver pensamento ou guia, devolva pensamento_autoral.ok=true e avaliado=false. "
         + "C) CONTINUIDADE: Mary deve responder ao sentido da entrada atual, preservando interlocutor, autoria de ações, sujeito, destinatário e posição física. Memória instantânea define a cena atual; memória contextual fornece fatos pertinentes, sem criar missões nem tornar eventos passados ou futuros presentes. Corrija interpretações semânticas incompatíveis com fatos explícitos. "
         + "C1) PARTICIPANTES E EVIDÊNCIA: identifique separadamente quem fala, para quem, quem é citado e quem pratica/recebe cada ação. O usuário pode trocar de personagem entre turnos. Se a resposta de Mary declarar uma ação física de terceiros, exija suporte na fala literal, na encenação ou nos fatos confirmados; uma hipótese do módulo de compreensão ou uma fala equivocada anterior de Mary NÃO comprovam a ação. Se Mary for questionada sobre uma interpretação anterior sem base, aceite esclarecimento ou correção, nunca novos detalhes inventados para defendê-la. Marque coerencia_conversacional.ok=false quando houver transferência de agente/alvo ou acontecimento concreto não sustentado. Não reprove brincadeiras claramente figuradas nem exija certeza impossível em falas genuinamente ambíguas. "
@@ -426,7 +470,7 @@ def validate_direct_semantic_turn(
                     + (
                         "Se a fala-guia for Interpretar, avalie apenas a atuação contextual na memória instantânea, não o termo literal. "
                         if interpret_mode else
-                        "A FALA-GUIA define direção, não uma lista de perguntas obrigatórias. Distinga exigências explícitas de opções, oportunidades contextuais e limites de estilo. Silvia só deve intervir quando acrescentar algo real; não reitere uma participação que já ocorreu durante a mesma linha. "
+                        "A FALA-GUIA define direção, não uma lista de perguntas obrigatórias. Distinga exigências explícitas de opções, oportunidades contextuais e limites de estilo. Respeite cada participação nominal obrigatória na sequência autoral; as demais são contextuais. "
                     )
                     + "Não exija repetição literal da fala-guia nem do pensamento-guia. "
                     "Pensamento é opcional; se produzido, confira apenas contradição emocional material. "
@@ -523,27 +567,31 @@ def validate_direct_semantic_turn(
     dialogue_turns = [line.strip() for line in _clean(mary_text).splitlines()
                       if re.match(r"^\s*[—–-]\s+", line)]
     unlabeled_turns = [line for line in dialogue_turns
-                       if not re.match(r"^[—–-]\s*[A-ZÀ-Ý][a-zà-ÿ]+(?:\s+[A-ZÀ-Ý][a-zà-ÿ]+){0,2}:", line)]
+                       if not re.match(r"^[—–-]\s*[^\W\d_]+(?:[-’'][^\W\d_]+)*(?:[ \t]+[^\W\d_]+(?:[-’'][^\W\d_]+)*)*[ \t]*:", line)]
     speaker_format_invalid = len(dialogue_turns) >= 2 and bool(unlabeled_turns)
     if speaker_format_invalid:
         conversation_consistency["ok"] = False
         conversation_consistency["issue"] = "Diálogo de múltiplas personagens sem atribuição nominal em cada fala."
         conversation_consistency["correction"] = (
-            "Identifique cada turno com Mary:, Silvia: ou o nome da personagem, "
+            "Identifique cada turno com o nome da personagem seguido de dois-pontos, "
             "conservando integralmente as falas e a ordem. Não crie nem exclua acontecimentos."
         )
 
-    if dialogue_opener:
-        first_speech = re.sub(r"\*\*", "", _clean(mary_text))
-        first_label = re.match(r"^(?:[—–-]\s*)?([^\n:]+?)\s*:\s*\S", first_speech)
-        if not first_label or " ".join(first_label.group(1).split()).casefold() != dialogue_opener.casefold():
-            conversation_consistency["ok"] = False
-            conversation_consistency["issue"] = f"Iniciativa verbal autoral: {dialogue_opener} deve iniciar o diálogo."
-            conversation_consistency["mary_excerpt"] = first_speech[:240]
-            conversation_consistency["correction"] = (
-                f"Inicie [FALA] com {dialogue_opener}: e desenvolva as falas seguintes livremente, "
-                "preservando a missão e a autonomia do usuário."
-            )
+    if not dialogue_validation["ok"]:
+        issues = []
+        if dialogue_validation["missing"]:
+            issues.append("Participações ausentes: " + ", ".join(dialogue_validation["missing"]))
+        elif not dialogue_validation["order_ok"]:
+            issues.append("Sequência verbal autoral incorreta")
+        if dialogue_validation["forbidden_user_speech"]:
+            issues.append("Fala não autorizada do personagem do usuário")
+        conversation_consistency["ok"] = False
+        conversation_consistency["issue"] = "; ".join(filter(None, [conversation_consistency["issue"], *issues]))
+        conversation_consistency["mary_excerpt"] = _clean(mary_text)[:240]
+        conversation_consistency["correction"] = (
+            "Respeite a sequência nominal: " + (" → ".join(required_secondary_speakers) or "(nenhuma fala delegada)")
+            + ". Identifique cada fala e não gere fala do personagem do usuário sem autorização."
+        )
 
     natural_raw = parsed.get("naturalidade", {})
     if not isinstance(natural_raw, dict):
@@ -716,12 +764,10 @@ def validate_direct_semantic_turn(
         "missing": scene_missing,
     }
 
-    missing_secondary_speakers = [
-        name for name in required_secondary_speakers
-        if not _spoken_by_character(mary_text, name)
-    ]
+    missing_secondary_speakers = dialogue_validation["missing"]
     scene_completion["required_secondary_speakers"] = required_secondary_speakers
     scene_completion["missing_secondary_speakers"] = missing_secondary_speakers
+    scene_completion["dialogue_sequence"] = dialogue_validation
 
     required_objectives = [item for item in normalized_objectives if not item["optional"]]
     all_objectives = (
@@ -752,7 +798,7 @@ def validate_direct_semantic_turn(
     )
 
     missing_parts = []
-    if dialogue_opener and not conversation_consistency["ok"]:
+    if not dialogue_validation["ok"]:
         missing_parts.append(conversation_consistency["issue"])
     for name in missing_secondary_speakers:
         missing_parts.append(f"Falta fala identificável de {name}, exigida pela direção autoral da linha")
