@@ -42,6 +42,30 @@ def _evidence_source(evidence: str, entries: list[tuple[str, str]]) -> str:
         if needle in _normalize_evidence_text(content):
             return source
 
+    # A slash inserted by the Director between named turns is presentation,
+    # not dialogue. Require actual line boundaries, contiguous literal text
+    # and the same source; never remove slashes from arbitrary prose.
+    speaker_word = r"[^\W\d_]+(?:[-’'][^\W\d_]+)*"
+    separator = rf"[ \t]+/[ \t]+(?=(?:\*\*)?{speaker_word}(?:[ \t]+{speaker_word})*(?:\*\*)?[ \t]*:)"
+    segments = re.split(separator, _clean(evidence))
+    if len(segments) > 1:
+        normalized_segments = [_normalize_evidence_text(part) for part in segments]
+        if all(normalized_segments):
+            pattern = r"\n+".join(
+                r"[ \n]+".join(re.escape(word) for word in part.split(" "))
+                for part in normalized_segments
+            )
+            for source, content in entries:
+                lines = "\n".join(
+                    _normalize_evidence_text(line)
+                    for line in _clean(content).splitlines()
+                    if line.strip()
+                )
+                if re.search(pattern, lines):
+                    return source
+        # Do not let ellipsis matching bypass an invalid dialogue sequence.
+        return ""
+
     if not re.search(r"\.\.\.|…|\(\.\.\.\)|\[…\]", evidence):
         return ""
     fragments = [
@@ -477,7 +501,7 @@ def validate_direct_semantic_turn(
         + "D) FATOS E REVELAÇÃO: fontes autoritativas prevalecem sobre falas anteriores. Marque contradições objetivas e invenções materiais sobre acontecimentos passados já estabelecidos; omitir detalhes contextuais é legítimo. Não trate estilo como erro factual. NÃO PODE impede verbalização mesmo sob pergunta, mas Mary deve reagir sem revelar nem inventar. "
         + "E) NATURALIDADE: respeite ESTILO/ATITUDE e a direção autoral da linha, sem impor vocabulário literal, intensidade fixa ou metáforas genéricas. ACAO e FALA bastam; PENSAMENTO é opcional e nunca é requisito para aprovação. Observe gestos repetidos sem função (sorriso de canto, sustentar o olhar, ajeitar cabelos ou pernas), acúmulo de microgestos que não mudam a cena, descrição de clima/sensações que só repete o PENSAMENTO e explicações de intenções alheias sem evidência, além de perguntas que transformam toda interação amistosa em teste ou avaliação. Se a [AÇÃO] estiver sobrecarregada de ornamentação sem função, marque naturalidade.ok=false e indique a remoção SOMENTE dos excessos, preservando cada ação física obrigatória da DESCRIÇÃO-GUIA. Não reprove detalhes concretos relevantes nem cenas cujo roteiro exige descrição extensa. Quando a FALA-GUIA oferecer alternativas para abrir assunto, uma única pergunta situada basta; não aprove como natural uma bateria de perguntas de Mary e de personagens secundárias, a menos que essa sequência seja exigida pelo autor. Reprove quando o artificialismo for evidente, mas NÃO exija sempre silêncio, respostas curtas ou eliminação de sensualidade, humor e iniciativa. Compare com a conversa disponível, não apenas com uma frase isolada. "
         + "AÇÕES AUTORAIS: devolva acoes_autorais com UM ITEM PARA CADA ação listada, na mesma ordem. Para cada uma, repita o id acao_N da lista (sem inventar IDs), e indique cumprida e evidencia. O campo acao é descritivo e não identifica a obrigação. Para comprovar cada ação cumprida, cite trecho literal contínuo da saída ATUAL de Mary, preferindo [AÇÃO] mas aceitando narração de gesto já realizado em [FALA]; se apenas prometer ou descrever intenção futura, marque cumprida=false e evidencia vazia. Não use a DESCRIÇÃO-GUIA como prova, nem troque evidências entre ações. Quando não houver ações listadas, devolva []. "
-        + "EVIDÊNCIAS: em cena_atual.evidencia e objetivos_guia.evidencia use citações literais contínuas da saída ou conversa, nunca resumos/paráfrases. Se faltar citação literal mas a ação parecer realizada, descreva a dúvida em cena_atual.faltou sem fabricar prova. Não mude o fato ocorrido só para ajustar a evidência. Preserve os campos do JSON. "
+        + "EVIDÊNCIAS: em cena_atual.evidencia e objetivos_guia.evidencia use citações literais contínuas da saída ou conversa, nunca resumos/paráfrases. Para várias falas, copie os nomes, palavras e quebras de linha originais; não insira barras ( / ), reticências editoriais ou outros separadores entre falas. Se faltar citação literal mas a ação parecer realizada, descreva a dúvida em cena_atual.faltou sem fabricar prova. Não mude o fato ocorrido só para ajustar a evidência. Preserve os campos do JSON. "
         + "Retorne somente JSON com: "
         "{\"obrigacao_usuario\":{\"existe\":true,\"requisito\":\"\",\"atendida\":true,\"evidencia\":\"\"},"
         "\"coerencia_conversacional\":{\"ok\":true,\"problema\":\"\",\"trecho_mary\":\"\",\"correcao\":\"\"},"
