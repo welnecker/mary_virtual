@@ -14,7 +14,7 @@ from time import perf_counter
 
 import requests
 
-from token_usage import classify_call, make_usage_event, record
+from token_usage import account_request, can_request, classify_call, make_usage_event, record, request_estimate
 
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -171,6 +171,15 @@ def chat(
                     "ignore": ["primalabs"],
                     "sort": "latency" if provider_retry else "throughput",
                 }
+            estimate = request_estimate(messages, config["max_tokens"])
+            if not can_request(estimate):
+                record(make_usage_event(
+                    model=candidate, call_type=stage, attempt=attempt + 1,
+                    duration_ms=0, status="BUDGET_BLOCKED", http_status=None,
+                    request_messages=messages, response=None,
+                    error_code="INTERACTION_TOKEN_BUDGET", request_config=payload,
+                ))
+                raise OpenRouterError("Orçamento de tokens da interação insuficiente para a próxima chamada.")
             try:
                 response = requests.post(
                     OPENROUTER_URL,
@@ -322,13 +331,15 @@ def chat(
                 last_error = exc
                 break
             finally:
-                record(make_usage_event(
+                event = make_usage_event(
                     model=candidate, call_type=stage, attempt=attempt + 1,
                     duration_ms=(perf_counter() - started) * 1000,
                     status=request_status,
                     http_status=getattr(response, "status_code", None),
                     request_messages=messages, response=data, error_code=error_code,
                     request_config=payload,
-                ))
+                )
+                account_request(event, estimate)
+                record(event)
 
     raise OpenRouterError(f"Falha ao consultar OpenRouter: {last_error}")

@@ -1,16 +1,66 @@
 """Passive per-request OpenRouter accounting; never calls an LLM or persists prompts."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from functools import lru_cache
+import os
 import subprocess
 from typing import Callable
 from uuid import uuid4
 
 _CONTEXT: ContextVar[dict] = ContextVar("mary_token_context", default={})
 _SINK: ContextVar[Callable[[dict], None] | None] = ContextVar("mary_token_sink", default=None)
+
+
+_BUDGET: ContextVar[dict | None] = ContextVar("mary_token_budget", default=None)
+MAX_INTERACTION_TOKENS = 20000
+
+
+def _new_budget():
+    return {"used": 0, "estimated": 0, "limit": int(os.getenv("MAX_INTERACTION_TOKENS", MAX_INTERACTION_TOKENS))}
+
+
+@contextmanager
+def interaction_budget():
+    """Reuse the surrounding turn budget or create a scoped Telegram budget."""
+    token = _BUDGET.set(_BUDGET.get() or _new_budget())
+    try:
+        yield
+    finally:
+        _BUDGET.reset(token)
+
+
+def budget_status():
+    return dict(_BUDGET.get() or {})
+
+
+def request_estimate(messages, max_tokens):
+    prompt_bytes = sum(len(str(message.get("content", "")).encode("utf-8")) + 16 for message in messages)
+    return (prompt_bytes + 3) // 4 + int(max_tokens)
+
+
+def can_request(estimate):
+    budget = _BUDGET.get()
+    return budget is None or budget["used"] + budget["estimated"] + estimate <= budget["limit"]
+
+
+def account_request(event, estimate):
+    budget = _BUDGET.get()
+    if budget is None:
+        return
+    total = event["total_tokens"]
+    if not isinstance(total, int):
+        prompt, completion = event["prompt_tokens"], event["completion_tokens"]
+        if isinstance(prompt, int) and isinstance(completion, int):
+            total = prompt + completion
+    if isinstance(total, int):
+        budget["used"] += total
+    else:
+        budget["estimated"] += estimate
+
 
 
 @lru_cache(maxsize=1)
@@ -26,13 +76,14 @@ def _app_commit() -> str:
 
 
 def begin_turn(*, sink: Callable[[dict], None], run_id: str, seq: int,
-               chapter_id: str, line_order: int = 0) -> None:
+               chapter_id: str, line_order: int = 0, guard: bool = False) -> None:
     """Enable collection for this Streamlit script run, including early input routing."""
     _CONTEXT.set({
         "run_id": str(run_id or ""), "seq": int(seq or 0),
         "chapter_id": str(chapter_id or ""), "line_order": int(line_order or 0),
     })
     _SINK.set(sink)
+    _BUDGET.set(_new_budget() if guard else None)
 
 
 def update_line_order(order: int) -> None:

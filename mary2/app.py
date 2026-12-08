@@ -63,6 +63,7 @@ from chapters import (
 )
 from director import direct_scene
 from direct_semantic_director import validate_direct_semantic_turn
+from generation_guard import validate_and_repair
 from emotional_contract import assessment_messages, normalize_assessment, conflict_snapshot, literal_evidence
 from scene_transition import new_transition_heading
 from sound_display import format_sound_markdown, format_sound_html
@@ -75,7 +76,6 @@ from direct_script import (
     current_direct_row,
     direct_chapter_id,
     direct_script_id_from_chapter_id,
-    direct_line_correction_prompt,
     direct_script_ready_for_choice,
     ensure_direct_state,
     extract_direct_character_name,
@@ -127,7 +127,7 @@ from funnel_script import (
     required_markers,
 )
 from openrouter_client import OpenRouterError, chat
-from token_usage import begin_turn, update_line_order, _app_commit
+from token_usage import begin_turn, budget_status, update_line_order, _app_commit
 from output_filter import looks_like_action_narration, parse_mary_response, parse_mary_components, sanitize_mary_output, format_dialogue_paragraphs
 from user_understanding_audit import (
     analyze_user_understanding,
@@ -2667,6 +2667,23 @@ if user_text:
         st.session_state.setdefault("_token_usage_pending", []).append(event)
         st.session_state.setdefault("_openrouter_diagnostic_pending", []).append(event)
 
+    def _flush_token_usage():
+        pending = st.session_state.get("_token_usage_pending", [])
+        if not pending or not persistence:
+            return
+        try:
+            save_token_usage_events(
+                service_account_info=persistence["service_account_info"],
+                spreadsheet_id=persistence["spreadsheet_id"],
+                spreadsheet_title=persistence["spreadsheet_title"],
+                owner_email=persistence["owner_email"],
+                run_id=str(st.session_state.run_id or ""), events=list(pending),
+            )
+            pending.clear()
+        except Exception as exc:
+            _LOG.warning("TOKEN_USAGE_AUDIT pending=%s error=%s", len(pending), exc)
+            st.session_state.audit_error = "TOKEN_USAGE_AUDIT: " + str(exc)
+
     def _flush_openrouter_diagnostic():
         pending = st.session_state.get("_openrouter_diagnostic_pending", [])
         if not pending or not persistence:
@@ -2719,6 +2736,7 @@ if user_text:
         seq=int(st.session_state.run_last_seq or 0) + 1,
         chapter_id=_chapter_id(),
         line_order=int(direct_ui_row.get("order", 0) or 0),
+        guard=navigation_script_mode == "direct_sheet",
     )
     try:
         if not model:
@@ -3735,7 +3753,7 @@ if user_text:
                 status="GENERATED", published=False,
             )
 
-            if (not answer and not (script_mode == "direct_sheet" and parse_mary_components(raw_answer)["action"])) or narration_leak:
+            if script_mode != "direct_sheet" and (not answer or narration_leak):
                 retry_messages = [
                     *llm_messages,
                     {
@@ -3773,7 +3791,7 @@ if user_text:
                     published=False,
                 )
 
-            if (not answer and not (script_mode == "direct_sheet" and parse_mary_components(raw_answer)["action"])) or narration_leak:
+            if script_mode != "direct_sheet" and (not answer or narration_leak):
                 raise OpenRouterError(
                     "O modelo não produziu fala verbal limpa de Mary após duas tentativas."
                 )
@@ -3783,609 +3801,80 @@ if user_text:
                 and direct_state is not None
                 and direct_row
             ):
-                direct_validation = validate_direct_semantic_turn(
-                    user_character=direct_user_character,
-                    api_key=api_key,
-                    model=director_model,
-                    fallback_model=fallback,
-                    row=direct_row,
-                    interpretation=direct_interpretation,
-                    mary_text=answer,
-                    mary_thought=mary_intent, mary_action=parse_mary_components(raw_answer)["action"],
-                    user_text=dialogue_text,
-                    user_scene_direction=scene_direction,
-                    line_dialogue=list(direct_state.get("line_dialogue", []) or []),
-                )
-
-                parsed_objectives = (
-                    direct_validation.get("parsed_response", {}).get("objetivos_guia", [])
-                    if isinstance(direct_validation.get("parsed_response", {}), dict)
-                    else []
-                )
-                normalized_objectives = direct_validation.get("elements", [])
-                claimed_without_real_evidence = any(
-                    isinstance(raw_item, dict)
-                    and bool(raw_item.get("alcancado", False))
-                    and (
-                        idx >= len(normalized_objectives)
-                        or (
-                            not bool(
-                                (normalized_objectives[idx] or {}).get("optional", False)
-                            )
-                            and not str(
-                                (normalized_objectives[idx] or {}).get("evidence", "") or ""
-                            ).strip()
-                        )
-                    )
-                    for idx, raw_item in enumerate(parsed_objectives or [])
-                )
-
-                thought_check_missing = (
-                    bool(str(direct_row.get("thought_guide", "") or "").strip())
-                    and bool(str(mary_intent or "").strip())
-                    and "pensamento_autoral" not in (
-                        direct_validation.get("parsed_response", {}) or {}
-                    )
-                )
-                if (
-                    str(direct_validation.get("parse_error", "") or "").strip()
-                    or bool(direct_validation.get("invalid_guide_evidence", False))
-                    or claimed_without_real_evidence
-                    or thought_check_missing
-                ):
-                    # Falha técnica ou evidência sem apoio real na conversa
-                    # não deve prolongar artificialmente a linha.
-                    # Repete somente a validação; a fala de Mary não é regenerada.
-                    direct_validation = validate_direct_semantic_turn(
-                        user_character=direct_user_character,
-                        api_key=api_key,
-                        model=director_model,
-                        fallback_model=fallback,
-                        row=direct_row,
-                        interpretation=direct_interpretation,
-                        mary_text=answer,
-                        mary_thought=mary_intent, mary_action=parse_mary_components(raw_answer)["action"],
-                        user_text=dialogue_text,
-                        user_scene_direction=scene_direction,
-                        line_dialogue=list(direct_state.get("line_dialogue", []) or []),
-                    )
-
-                if (
-                    str(direct_row.get("thought_guide", "") or "").strip()
-                    and str(mary_intent or "").strip()
-                    and "pensamento_autoral" not in (
-                        direct_validation.get("parsed_response", {}) or {}
-                    )
-                ):
-                    raise OpenRouterError(
-                        "O Diretor não devolveu a avaliação do PENSAMENTO-GUIA após duas tentativas."
-                    )
-
-                if str(direct_validation.get("parse_error", "") or "").strip():
-                    # Falha técnica do Diretor não vira estado narrativo.
-                    # O bloco try externo restaura integralmente o turno.
-                    raise OpenRouterError(
-                        "O Diretor semântico não devolveu validação estruturada após duas tentativas."
-                    )
-
-                conversation_consistency = direct_validation.get(
-                    "conversation_consistency", {}
-                )
-                if (
-                    isinstance(conversation_consistency, dict)
-                    and not bool(conversation_consistency.get("ok", True))
-                ):
-                    model_audit["direct_validation_before_conversation_correction"] = deepcopy(
-                        direct_validation
-                    )
-                    conversation_retry_messages = [
-                        *llm_messages,
-                        {
-                            "role": "system",
-                            "content": (
-                                "CORREÇÃO DE CONTINUIDADE OBRIGATÓRIA. A resposta anterior não respeitou "
-                                "o movimento conversacional compreendido do usuário. Reescreva a resposta "
-                                "preservando sujeito, destinatário, autoria da iniciativa, vocativos, posse "
-                                "e a relação causal com o turno anterior. Não explique o erro e não invente "
-                                "uma justificativa narrativa para ele. NÃO force a fala-guia se ela ainda "
-                                "não couber naturalmente. Problema: "
-                                + str(conversation_consistency.get("issue", "") or "")
-                                + ". Trecho problemático: "
-                                + str(conversation_consistency.get("mary_excerpt", "") or "")
-                                + ". Correção semântica esperada: "
-                                + str(conversation_consistency.get("correction", "") or "")
-                                + ". Preserve os blocos [AÇÃO], [FALA] e [PENSAMENTO] quando necessários."
-                            ),
-                        },
-                    ]
-                    raw_answer = chat(
-                        api_key=api_key,
-                        model=model,
-                        fallback_model=fallback,
-                        messages=conversation_retry_messages,
-                        temperature=max(0.2, min(float(temperature), 0.7)),
-                    )
-                    model_audit["retry_used"] = True
-                    model_audit["retry_messages"] = deepcopy(conversation_retry_messages)
-                    model_audit["retry_raw_response"] = raw_answer
-                    mary_intent, mary_speech_raw = _parse_direct_flexible_response(raw_answer, script_mode, thought_disabled=thought_disabled)
-                    narration_leak = looks_like_action_narration(mary_speech_raw)
-                    answer = sanitize_mary_output(mary_speech_raw)
-                    continuity_invalid = (
-                        (not answer and not (script_mode == "direct_sheet" and parse_mary_components(raw_answer)["action"]))
-                        or narration_leak
-                    )
-                    _record_narrative_correction(
-                        correction_type="CONTINUITY", phase="RESULT",
-                        original_raw=model_audit["initial_raw_response"],
-                        original_sanitized=model_audit.get("final_mary_text", ""),
-                        director_issue=str(conversation_consistency.get("issue", "") or ""),
-                        director_excerpt=str(conversation_consistency.get("mary_excerpt", "") or ""),
-                        director_expected=str(conversation_consistency.get("correction", "") or ""),
-                        correction_raw=raw_answer, correction_speech=answer,
-                        correction_action=parse_mary_components(raw_answer)["action"],
-                        correction_thought=mary_intent, narration_leak=narration_leak,
-                        rejection_reason="narração na fala" if narration_leak else ("sem fala e sem ação válida" if continuity_invalid else ""),
-                        status="REJECTED" if continuity_invalid else "CANDIDATE", published=False,
-                    )
-                    if continuity_invalid:
-                        raise OpenRouterError(
-                            "A correção de continuidade não produziu fala verbal limpa de Mary."
-                        )
-                    direct_validation = validate_direct_semantic_turn(
-                        user_character=direct_user_character,
-                        api_key=api_key,
-                        model=director_model,
-                        fallback_model=fallback,
-                        row=direct_row,
-                        interpretation=direct_interpretation,
-                        mary_text=answer,
-                        mary_thought=mary_intent, mary_action=parse_mary_components(raw_answer)["action"],
-                        user_text=dialogue_text,
-                        user_scene_direction=scene_direction,
-                        line_dialogue=list(direct_state.get("line_dialogue", []) or []),
-                    )
-                    if not bool(
-                        (direct_validation.get("conversation_consistency", {}) or {}).get(
-                            "ok", True
-                        )
-                    ):
-                        raise OpenRouterError(
-                            "A resposta de Mary manteve incoerência conversacional após correção."
-                        )
-
-                naturalness = direct_validation.get("naturalness", {})
-                if isinstance(naturalness, dict) and naturalness.get("ok") is False:
-                    model_audit["direct_validation_before_style_correction"] = deepcopy(direct_validation)
-                    style_retry_messages = [
-                        *llm_messages,
-                        {"role": "assistant", "content": raw_answer},
-                        {"role": "system", "content": (
-                            "REESCRITA DE EXPRESSÃO NATURAL: mantenha os mesmos acontecimentos, "
-                            "fatos, interlocutores, limites, personalidade e objetivo desta linha. "
-                            "Corrija SOMENTE os canais afetados pelo problema indicado. "
-                            "Se for excesso em [AÇÃO], remova apenas gestos, sensações e "
-                            "enfeites sem função, preservando integralmente as ações obrigatórias. "
-                            "Se for [FALA], use português brasileiro cotidiano e reação específica; "
-                            "não altere [PENSAMENTO] quando não houver problema nele. "
-                            "Problema: " + str(naturalness.get("issue", "") or "") +
-                            ". Trecho: " + str(naturalness.get("mary_excerpt", "") or "") +
-                            ". Ajuste: " + str(naturalness.get("correction", "") or "") +
-                            ". Retorne apenas os blocos necessários [AÇÃO], [FALA], [PENSAMENTO]."
-                        )},
-                    ]
-                    style_raw = chat(
-                        api_key=api_key, model=model, fallback_model=fallback,
-                        messages=style_retry_messages,
-                        temperature=max(0.2, min(float(temperature), 0.7)),
-                    )
-                    style_thought, style_speech = _parse_direct_flexible_response(style_raw, script_mode, thought_disabled=thought_disabled)
-                    style_answer = sanitize_mary_output(style_speech)
-                    if (style_answer or parse_mary_components(style_raw)["action"]) and not looks_like_action_narration(style_speech):
-                        style_validation = validate_direct_semantic_turn(
-                            user_character=direct_user_character,
-                            api_key=api_key, model=director_model,
-                            fallback_model=fallback, row=direct_row,
-                            interpretation=direct_interpretation,
-                            mary_text=style_answer, mary_thought=style_thought, mary_action=parse_mary_components(style_raw)["action"],
-                            user_text=dialogue_text, user_scene_direction=scene_direction,
-                            line_dialogue=list(direct_state.get("line_dialogue", []) or []),
-                        )
-                        if (
-                            bool(style_validation.get("fulfilled", False))
-                            and not str(style_validation.get("parse_error", "") or "").strip()
-                        ):
-                            raw_answer = style_raw
-                            mary_intent, mary_speech_raw = style_thought, style_speech
-                            answer = style_answer
-                            direct_validation = style_validation
-                            model_audit["retry_used"] = True
-                            model_audit["retry_messages"] = deepcopy(style_retry_messages)
-                            model_audit["retry_raw_response"] = style_raw
-                        else:
-                            model_audit["style_retry_rejected"] = style_validation.get("reason", "")
-                    else:
-                        model_audit["style_retry_rejected"] = "Resposta revisada sem fala limpa."
-                revelation_violation = direct_validation.get(
-                    "revelation_violation", {}
-                )
-                if (
-                    isinstance(revelation_violation, dict)
-                    and bool(revelation_violation.get("exists", False))
-                ):
-                    model_audit["direct_validation_before_revelation_correction"] = deepcopy(
-                        direct_validation
-                    )
-                    revelation_retry_messages = [
-                        *llm_messages,
-                        {
-                            "role": "system",
-                            "content": (
-                                "CORREÇÃO DE REVELAÇÃO OBRIGATÓRIA. A resposta anterior verbalizou "
-                                "conteúdo que Mary conhece, mas que ainda está reservado para uma linha futura. "
-                                "Reescreva a resposta reagindo naturalmente à fala atual do usuário, sem mentir, "
-                                "sem inventar fatos e sem revelar o conteúdo reservado. Se o usuário perguntou "
-                                "diretamente pelo dado proibido, Mary pode hesitar, pedir um instante, dizer que vai "
-                                "contar ou preparar a revelação, mas não pode entregá-la ainda. Preserve a FALA-GUIA "
-                                "da linha atual somente até onde ela couber naturalmente. "
-                                "Regra da linha: "
-                                + str(direct_row.get("revelation_policy", "") or "")
-                                + ". Conteúdo reservado detectado: "
-                                + str(revelation_violation.get("reserved_content", "") or "")
-                                + ". Trecho problemático: "
-                                + str(revelation_violation.get("mary_excerpt", "") or "")
-                                + ". Correção esperada: "
-                                + str(revelation_violation.get("correction", "") or "")
-                                + ". Preserve os blocos [AÇÃO], [FALA] e [PENSAMENTO] quando necessários."
-                            ),
-                        },
-                    ]
-                    raw_answer = chat(
-                        api_key=api_key,
-                        model=model,
-                        fallback_model=fallback,
-                        messages=revelation_retry_messages,
-                        temperature=max(0.2, min(float(temperature), 0.7)),
-                    )
-                    model_audit["retry_used"] = True
-                    model_audit["retry_messages"] = deepcopy(revelation_retry_messages)
-                    model_audit["retry_raw_response"] = raw_answer
-                    mary_intent, mary_speech_raw = _parse_direct_flexible_response(raw_answer, script_mode, thought_disabled=thought_disabled)
-                    narration_leak = looks_like_action_narration(mary_speech_raw)
-                    answer = sanitize_mary_output(mary_speech_raw)
-                    revelation_invalid = (
-                        (not answer and not (script_mode == "direct_sheet" and parse_mary_components(raw_answer)["action"]))
-                        or narration_leak
-                    )
-                    _record_narrative_correction(
-                        correction_type="REVELATION", phase="RESULT",
-                        original_raw=model_audit["initial_raw_response"],
-                        director_issue=str(revelation_violation.get("content", "") or ""),
-                        director_excerpt=str(revelation_violation.get("mary_excerpt", "") or ""),
-                        director_expected=str(revelation_violation.get("correction", "") or ""),
-                        correction_raw=raw_answer, correction_speech=answer,
-                        correction_action=parse_mary_components(raw_answer)["action"],
-                        correction_thought=mary_intent, narration_leak=narration_leak,
-                        rejection_reason="narração na fala" if narration_leak else ("sem fala e sem ação válida" if revelation_invalid else ""),
-                        status="REJECTED" if revelation_invalid else "CANDIDATE", published=False,
-                    )
-                    if revelation_invalid:
-                        raise OpenRouterError(
-                            "A correção de revelação não produziu fala verbal limpa de Mary."
-                        )
-                    direct_validation = validate_direct_semantic_turn(
-                        user_character=direct_user_character,
-                        api_key=api_key,
-                        model=director_model,
-                        fallback_model=fallback,
-                        row=direct_row,
-                        interpretation=direct_interpretation,
-                        mary_text=answer,
-                        mary_thought=mary_intent, mary_action=parse_mary_components(raw_answer)["action"],
-                        user_text=dialogue_text,
-                        user_scene_direction=scene_direction,
-                        line_dialogue=list(direct_state.get("line_dialogue", []) or []),
-                    )
-                    if bool(
-                        (direct_validation.get("revelation_violation", {}) or {}).get(
-                            "exists", False
-                        )
-                    ):
-                        raise OpenRouterError(
-                            "A resposta de Mary manteve antecipação de revelação após correção."
-                        )
-
-                hard_contradiction = direct_validation.get("hard_contradiction", {})
-                if (
-                    isinstance(hard_contradiction, dict)
-                    and bool(hard_contradiction.get("exists", False))
-                ):
-                    model_audit["direct_validation_before_factual_correction"] = deepcopy(
-                        direct_validation
-                    )
-                    factual_retry_messages = [
-                        *llm_messages,
-                        {
-                            "role": "system",
-                            "content": (
-                                "CORREÇÃO FACTUAL OBRIGATÓRIA. A resposta anterior contradisse "
-                                "uma fonte autoritativa. Reescreva somente o necessário para restaurar "
-                                "a verdade factual e preservar a reação natural ao usuário. "
-                                "NÃO force a fala-guia se ela ainda não couber naturalmente. "
-                                "Se o usuário percebeu ou questionou o erro, Mary pode reconhecer "
-                                "o lapso de forma breve e humana. "
-                                "Fato autoritativo: "
-                                + str(hard_contradiction.get("authoritative_fact", "") or "")
-                                + ". Trecho contraditório: "
-                                + str(hard_contradiction.get("mary_excerpt", "") or "")
-                                + ". Correção: "
-                                + str(hard_contradiction.get("correction", "") or "")
-                                + ". Preserve os blocos [AÇÃO], [FALA] e [PENSAMENTO] quando necessários."
-                            ),
-                        },
-                    ]
-                    raw_answer = chat(
-                        api_key=api_key,
-                        model=model,
-                        fallback_model=fallback,
-                        messages=factual_retry_messages,
-                        temperature=max(0.2, min(float(temperature), 0.7)),
-                    )
-                    model_audit["retry_used"] = True
-                    model_audit["retry_messages"] = deepcopy(factual_retry_messages)
-                    model_audit["retry_raw_response"] = raw_answer
-                    mary_intent, mary_speech_raw = _parse_direct_flexible_response(raw_answer, script_mode, thought_disabled=thought_disabled)
-                    narration_leak = looks_like_action_narration(mary_speech_raw)
-                    answer = sanitize_mary_output(mary_speech_raw)
-                    factual_invalid = (
-                        (not answer and not (script_mode == "direct_sheet" and parse_mary_components(raw_answer)["action"]))
-                        or narration_leak
-                    )
-                    _record_narrative_correction(
-                        correction_type="FACTUAL", phase="RESULT",
-                        original_raw=model_audit["initial_raw_response"],
-                        director_issue=str(hard_contradiction.get("authoritative_fact", "") or ""),
-                        director_excerpt=str(hard_contradiction.get("mary_excerpt", "") or ""),
-                        director_expected=str(hard_contradiction.get("correction", "") or ""),
-                        correction_raw=raw_answer, correction_speech=answer,
-                        correction_action=parse_mary_components(raw_answer)["action"],
-                        correction_thought=mary_intent, narration_leak=narration_leak,
-                        rejection_reason="narração na fala" if narration_leak else ("sem fala e sem ação válida" if factual_invalid else ""),
-                        status="REJECTED" if factual_invalid else "CANDIDATE", published=False,
-                    )
-                    if factual_invalid:
-                        raise OpenRouterError(
-                            "A correção factual não produziu fala verbal limpa de Mary."
-                        )
-                    direct_validation = validate_direct_semantic_turn(
-                        user_character=direct_user_character,
-                        api_key=api_key,
-                        model=director_model,
-                        fallback_model=fallback,
-                        row=direct_row,
-                        interpretation=direct_interpretation,
-                        mary_text=answer,
-                        mary_thought=mary_intent, mary_action=parse_mary_components(raw_answer)["action"],
-                        user_text=dialogue_text,
-                        user_scene_direction=scene_direction,
-                        line_dialogue=list(direct_state.get("line_dialogue", []) or []),
-                    )
-                    if bool(
-                        (direct_validation.get("hard_contradiction", {}) or {}).get(
-                            "exists", False
-                        )
-                    ):
-                        raise OpenRouterError(
-                            "A resposta de Mary manteve contradição factual após correção."
-                        )
-                # Uma unica reescrita da cena incompleta, sem repetir orientacoes
-                # de comportamento nem permitir que o roteiro prove a si proprio.
-                scene_check = direct_validation.get("scene_completion", {})
-                if isinstance(scene_check, dict) and scene_check.get("fulfilled") is False:
-                    model_audit["direct_validation_before_scene_correction"] = deepcopy(direct_validation)
-                    scene_retry_messages = [
-                        *llm_messages,
-                        {"role": "assistant", "content": raw_answer},
-                        {"role": "system", "content": (
-                            "A LINHA AINDA NAO TERMINOU. O acontecimento obrigatorio nao "
-                            "foi demonstrado pela resposta anterior. Nao repita despedidas, "
-                            "promessas de ir ou pedidos ja aceitos. Mostre a acao efetiva "
-                            "agora no bloco [AÇÃO], se for um movimento silencioso, "
-                            "e mantenha [FALA] apenas "
-                            "se houver algo relevante a dizer. Diferencie a acao ja feita "
-                            "da intencao de faze-la. Fato faltante: "
-                            + str(scene_check.get("missing", "") or scene_check.get("event", "") or "")
-                            + ". Preserve o local, a sequencia e os personagens atuais. "
-                            "Use [AÇÃO], [FALA] ou [PENSAMENTO] conforme necessário, sem antecipar outras linhas."
-                        )},
-                    ]
-                    scene_raw = chat(
-                        api_key=api_key, model=model, fallback_model=fallback,
-                        messages=scene_retry_messages,
-                        temperature=max(0.2, min(float(temperature), 0.7)),
-                    )
-                    scene_thought, scene_speech = _parse_direct_flexible_response(scene_raw, script_mode, thought_disabled=thought_disabled)
-                    scene_answer = sanitize_mary_output(scene_speech)
-                    if (scene_answer or parse_mary_components(scene_raw)["action"]) and not looks_like_action_narration(scene_speech):
-                        scene_validation = validate_direct_semantic_turn(
-                            user_character=direct_user_character,
-                            api_key=api_key, model=director_model,
-                            fallback_model=fallback, row=direct_row,
-                            interpretation=direct_interpretation,
-                            mary_text=scene_answer, mary_thought=scene_thought, mary_action=parse_mary_components(scene_raw)["action"],
-                            user_text=dialogue_text, user_scene_direction=scene_direction,
-                            line_dialogue=list(direct_state.get("line_dialogue", []) or []),
-                        )
-                        if bool(scene_validation.get("fulfilled", False)):
-                            raw_answer = scene_raw
-                            mary_intent, mary_speech_raw = scene_thought, scene_speech
-                            answer = scene_answer
-                            direct_validation = scene_validation
-                            model_audit["retry_used"] = True
-                            model_audit["retry_messages"] = deepcopy(scene_retry_messages)
-                            model_audit["retry_raw_response"] = scene_raw
-                        else:
-                            model_audit["scene_retry_rejected"] = deepcopy(scene_validation.get("scene_completion", {}))
-                    else:
-                        model_audit["scene_retry_rejected"] = "Saida sem fala valida."
-
-                # Linhas automáticas são atômicas: nenhuma resposta pendente
-                # pode chegar à tela, à persistência ou consumir outro clique.
-                if automatic_turn and not bool(direct_validation.get("fulfilled", False)):
-                    auto_retry_messages = [
-                        *llm_messages,
-                        {"role": "assistant", "content": raw_answer},
-                        {"role": "system", "content": (
-                            "CORREÇÃO INTERNA DA LINHA AUTOMÁTICA. A tentativa anterior "
-                            "não concluiu o objetivo autoral: "
-                            + str(direct_validation.get("missing", "") or "objetivo incompleto")
-                            + ". Gere uma resposta efetivamente corrigida, sem repetir a anterior. "
-                            "Execute apenas a linha atual, respeitando contexto e limites. "
-                            "Use os blocos [AÇÃO], [FALA], [PENSAMENTO] quando pertinentes."
-                        )},
-                    ]
-                    auto_raw = chat(
-                        api_key=api_key, model=model, fallback_model=fallback,
-                        messages=auto_retry_messages, temperature=temperature,
-                    )
-                    auto_parts = parse_mary_components(auto_raw)
-                    auto_speech = sanitize_mary_output(auto_parts["speech"])
-                    if (not auto_speech and not auto_parts["action"]) or looks_like_action_narration(auto_speech):
-                        raise OpenRouterError(
-                            "Linha automática sem resposta válida após correção interna; nada foi publicado."
-                        )
-                    auto_validation = validate_direct_semantic_turn(
+                def _validate_candidate(parts, speech, **options):
+                    return validate_direct_semantic_turn(
                         user_character=direct_user_character,
                         api_key=api_key, model=director_model, fallback_model=fallback,
                         row=direct_row, interpretation=direct_interpretation,
-                        mary_text=auto_speech, mary_thought=("" if thought_disabled else auto_parts["thought"]),
-                        mary_action=auto_parts["action"], user_text=dialogue_text,
-                        user_scene_direction=scene_direction,
+                        mary_text=speech, mary_thought=parts["thought"], mary_action=parts["action"],
+                        user_text=dialogue_text, user_scene_direction=scene_direction,
                         line_dialogue=list(direct_state.get("line_dialogue", []) or []),
+                        **options,
                     )
-                    if (
-                        not bool(auto_validation.get("fulfilled", False))
-                        or str(auto_validation.get("parse_error", "") or "").strip()
-                    ):
-                        # Segunda tentativa com os motivos da reprovação atual.
-                        # Não publica respostas sem aprovação do Diretor.
-                        missing_detail = str(auto_validation.get("missing", "") or "").strip()
-                        scene_detail = auto_validation.get("scene_completion", {}) or {}
-                        correction_messages = [
-                            *llm_messages,
-                            {"role": "assistant", "content": auto_raw},
-                            {"role": "system", "content": (
-                                "ÚLTIMA CORREÇÃO DA LINHA AUTOMÁTICA. O Diretor reprovou "
-                                "a tentativa anterior. Falha: "
-                                + (missing_detail or str(scene_detail.get("missing", "") or "objetivo não comprovado"))
-                                + ". Execute estritamente a Descrição-guia, a Fala-guia e "
-                                "o Pensamento-guia da LINHA ATIVA, sem repetir frases da tentativa "
-                                "anterior, sem antecipar linhas futuras. A ação física deve estar "
-                                "explicitamente descrita em [AÇÃO] e a fala verbal em [FALA]. "
-                                "Use evidências concretas, não apenas intenções."
-                            )},
-                        ]
-                        last_raw = chat(
-                            api_key=api_key, model=model, fallback_model=fallback,
-                            messages=correction_messages,
-                            temperature=max(0.2, min(float(temperature), 0.5)),
-                        )
-                        last_parts = parse_mary_components(last_raw)
-                        last_speech = sanitize_mary_output(last_parts["speech"])
-                        if (last_speech or last_parts["action"]) and not looks_like_action_narration(last_speech):
-                            last_validation = validate_direct_semantic_turn(
-                                user_character=direct_user_character,
-                                api_key=api_key, model=director_model, fallback_model=fallback,
-                                row=direct_row, interpretation=direct_interpretation,
-                                mary_text=last_speech, mary_thought=("" if thought_disabled else last_parts["thought"]),
-                                mary_action=last_parts["action"], user_text=dialogue_text,
-                                user_scene_direction=scene_direction,
-                                line_dialogue=list(direct_state.get("line_dialogue", []) or []),
-                            )
-                            # Registrar a avaliação MAIS RECENTE mesmo quando a
-                            # última correção não resolver o problema; o erro anterior
-                            # não pode mascarar a verdadeira causa de rejeição.
-                            auto_validation = last_validation
-                            if bool(last_validation.get("fulfilled", False)) and not last_validation.get("parse_error"):
-                                auto_raw, auto_parts, auto_speech = (
-                                    last_raw, last_parts, last_speech
-                                )
-                        if not bool(auto_validation.get("fulfilled", False)) or auto_validation.get("parse_error"):
-                            # Uma falha de execução não vira interação, mas DEVE
-                            # ser auditável para diagnosticar a linha sem adivinhar.
-                            if persistence:
-                                try:
-                                    save_director_validation_audit(
-                                        service_account_info=persistence["service_account_info"],
-                                        spreadsheet_id=persistence["spreadsheet_id"],
-                                        spreadsheet_title=persistence["spreadsheet_title"],
-                                        owner_email=persistence["owner_email"],
-                                        run_id=str(st.session_state.run_id or ""),
-                                        seq_candidate=int(st.session_state.run_last_seq or 0) + 1,
-                                        chapter_id=_chapter_id(),
-                                        chapter_instance_id=str(narrative_state.get("chapter_instance_id", "") or ""),
-                                        chapter_turn=current_turn_number,
-                                        row=direct_row,
-                                        user_text=dialogue_text,
-                                        attempt=3,
-                                        mary_text=last_speech,
-                                        evaluation=auto_validation,
-                                        status="AUTO_REJECTED_NOT_PUBLISHED",
-                                    )
-                                except Exception as rejected_audit_exc:
-                                    _LOG.warning("Falha ao auditar linha automática rejeitada: %s", rejected_audit_exc)
-                            scene_detail = auto_validation.get("scene_completion", {}) or {}
-                            _LOG.warning(
-                                "AUTO_LINE_VALIDATION_REJECTED chapter=%s line=%s missing=%s scene=%s parse=%s",
-                                str(narrative_state.get("chapter_id", "")),
-                                str(direct_row.get("order", "")),
-                                str(auto_validation.get("missing", ""))[:400],
-                                str(scene_detail.get("missing", ""))[:300],
-                                str(auto_validation.get("parse_error", ""))[:160],
-                            )
-                            raise OpenRouterError(
-                                "Linha automática não aprovada após correções internas. "
-                                "Nenhuma resposta foi exibida ou salva. Consulte o log "
-                                "AUTO_LINE_VALIDATION_REJECTED e tente Prosseguir novamente."
-                            )
-                    model_audit["retry_used"] = True
-                    model_audit["retry_messages"] = deepcopy(auto_retry_messages)
-                    model_audit["retry_raw_response"] = auto_raw
-                    raw_answer = auto_raw
-                    mary_intent = "" if thought_disabled else auto_parts["thought"]
-                    mary_speech_raw = auto_parts["speech"]
-                    answer = auto_speech
-                    direct_validation = auto_validation
 
-                if persistence:
-                    try:
-                        save_director_validation_audit(
-                            service_account_info=persistence["service_account_info"],
-                            spreadsheet_id=persistence["spreadsheet_id"],
-                            spreadsheet_title=persistence["spreadsheet_title"],
-                            owner_email=persistence["owner_email"],
-                            run_id=str(st.session_state.run_id or ""),
-                            seq_candidate=int(st.session_state.run_last_seq or 0) + 1,
-                            chapter_id=_chapter_id(),
-                            chapter_instance_id=str(
-                                narrative_state.get("chapter_instance_id", "") or ""
-                            ),
-                            chapter_turn=current_turn_number,
-                            row=direct_row,
-                            user_text=dialogue_text,
-                            attempt=1,
-                            mary_text=answer,
-                            evaluation=direct_validation,
-                            status=(
-                                "APPROVED"
-                                if bool(direct_validation.get("fulfilled", False))
-                                else "REJECTED_NOT_PUBLISHED"
-                            ),
+                def _correct_candidate(candidate, instructions):
+                    correction_messages = [
+                        *llm_messages,
+                        {"role": "assistant", "content": candidate},
+                        {"role": "system", "content": instructions},
+                    ]
+                    replacement = chat(
+                        api_key=api_key, model=model, fallback_model=fallback,
+                        messages=correction_messages, call_type="REDACTOR_RETRY",
+                        temperature=max(0.2, min(float(temperature), 0.7)),
+                    )
+                    model_audit.update(
+                        retry_used=True, retry_messages=deepcopy(correction_messages),
+                        retry_raw_response=replacement,
+                    )
+                    return replacement
+
+                def _audit_candidate(status, attempt, candidate, evaluation, targets):
+                    parts = parse_mary_components(candidate)
+                    _record_narrative_correction(
+                        correction_type="STAGED_VALIDATION", phase=str(attempt + 1),
+                        correction_raw=candidate, correction_speech=parts["speech"],
+                        correction_action=parts["action"], correction_thought=parts["thought"],
+                        director_issue=evaluation.get("technical_issue") or evaluation.get("missing", ""),
+                        director_expected=str({
+                            "repair": sorted(targets),
+                            "preserved": sorted(set(parts) - targets) if status in {"APPROVED", "REJECTED"} else [],
+                            "budget": budget_status(),
+                        }), status=status, published=False,
+                    )
+                    if status == "STOPPED":
+                        _LOG.warning(
+                            "%s chapter=%s line=%s missing=%s",
+                            "AUTO_LINE_VALIDATION_REJECTED" if automatic_turn else "DIRECT_LINE_VALIDATION_REJECTED",
+                            _chapter_id(), direct_row.get("order"), evaluation.get("missing"),
                         )
-                    except Exception as director_validation_audit_exc:
-                        st.session_state.audit_error = str(
-                            director_validation_audit_exc
-                        )
+                    if persistence and "fulfilled" in evaluation:
+                        try:
+                            save_director_validation_audit(
+                                service_account_info=persistence["service_account_info"],
+                                spreadsheet_id=persistence["spreadsheet_id"],
+                                spreadsheet_title=persistence["spreadsheet_title"],
+                                owner_email=persistence["owner_email"],
+                                run_id=str(st.session_state.run_id or ""),
+                                seq_candidate=int(st.session_state.run_last_seq or 0) + 1,
+                                chapter_id=_chapter_id(),
+                                chapter_instance_id=str(narrative_state.get("chapter_instance_id", "") or ""),
+                                chapter_turn=current_turn_number, row=direct_row, user_text=dialogue_text,
+                                attempt=attempt + 1, mary_text=sanitize_mary_output(parts["speech"]),
+                                evaluation=evaluation, status=status,
+                            )
+                        except Exception as exc:
+                            st.session_state.audit_error = str(exc)
+
+                raw_answer, direct_validation = validate_and_repair(
+                    raw_answer, validate=_validate_candidate, correct=_correct_candidate,
+                    audit=_audit_candidate, thought_disabled=thought_disabled,
+                )
+                mary_intent, mary_speech_raw = _parse_direct_flexible_response(
+                    raw_answer, script_mode, thought_disabled=thought_disabled,
+                )
+                answer = sanitize_mary_output(mary_speech_raw)
+                narration_leak = False
                 director_audit = {
                     "model": direct_validation.get("model", director_model),
                     "duration_ms": direct_validation.get("duration_ms", ""),
@@ -4403,22 +3892,6 @@ if user_text:
                         "reason": str(direct_validation.get("reason", "") or ""),
                     },
                 }
-
-                if not bool(direct_validation.get("fulfilled", False)):
-                    # Falha de validação não pode virar fala publicada com
-                    # a ORDEM inalterada: seria uma repetição involuntária da missão.
-                    # O try externo restaura o estado antes deste turno.
-                    _LOG.warning(
-                        "DIRECT_LINE_VALIDATION_REJECTED chapter=%s order=%s missing=%s",
-                        _chapter_id(),
-                        int(direct_row.get("order", 0) or 0),
-                        str(direct_validation.get("missing", "") or "")[:450],
-                    )
-                    raise OpenRouterError(
-                        "A linha não foi aprovada após as correções internas. "
-                        "Nenhuma resposta foi publicada; o roteiro permanece intacto. "
-                        "Consulte DIRECTOR_VALIDATION_AUDIT e tente novamente."
-                    )
 
                 # Interpreta semanticamente o movimento que a própria Mary acabou de criar.
                 # Esse estado, e não apenas o texto bruto, será a âncora causal do próximo turno.
@@ -5127,25 +4600,9 @@ if user_text:
                     except Exception as audit_exc:
                         # O turno já foi salvo. Falha de auditoria não torna a história indisponível.
                         st.session_state.audit_error = str(audit_exc)
-                # Uma escrita por interação, mesmo com várias chamadas internas.
-                # Eventos de falhas anteriores continuam pendentes até confirmação.
-                token_pending = st.session_state.get("_token_usage_pending", [])
                 _flush_openrouter_diagnostic()
                 _flush_narrative_correction()
-                if token_pending:
-                    try:
-                        save_token_usage_events(
-                            service_account_info=persistence["service_account_info"],
-                            spreadsheet_id=info["spreadsheet_id"],
-                            spreadsheet_title=persistence["spreadsheet_title"],
-                            owner_email=persistence["owner_email"],
-                            run_id=str(st.session_state.run_id or ""),
-                            events=list(token_pending),
-                        )
-                        token_pending.clear()
-                    except Exception as token_exc:
-                        _LOG.warning("TOKEN_USAGE_AUDIT pending=%s error=%s", len(token_pending), token_exc)
-                        st.session_state.audit_error = "TOKEN_USAGE_AUDIT: " + str(token_exc)
+                _flush_token_usage()
                 st.session_state.persistence_error = ""
             except Exception as exc:
                 # A história continua funcionando mesmo se o Google falhar.
@@ -5157,6 +4614,7 @@ if user_text:
         st.error("OPENROUTER_API_KEY não encontrada em st.secrets.")
     except OpenRouterError as exc:
         _flush_openrouter_diagnostic()
+        _flush_token_usage()
         _record_narrative_correction(correction_type="ERROR", phase="EXCEPTION", rejection_reason=str(exc), status="ERROR", published=False)
         _flush_narrative_correction()
         st.error(f"Erro OpenRouter: {exc}")
@@ -5164,6 +4622,7 @@ if user_text:
         st.error(f"Erro de persistência: {exc}")
     except Exception as exc:
         _flush_openrouter_diagnostic()
+        _flush_token_usage()
         _record_narrative_correction(correction_type="ERROR", phase="EXCEPTION", rejection_reason=str(exc), status="ERROR", published=False)
         _flush_narrative_correction()
         st.error(f"Erro inesperado: {exc}")

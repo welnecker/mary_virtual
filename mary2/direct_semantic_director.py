@@ -283,6 +283,8 @@ def validate_direct_semantic_turn(
     user_scene_direction: str = "",
     line_dialogue: list[dict] | None = None,
     user_character: str = "",
+    previous=None,
+    technical_feedback: str = "",
 ) -> dict:
     """Valida em uma só chamada: finalidade da linha + consistência factual dura."""
     obligation = interpretation.get("user_obligation", {}) if isinstance(interpretation, dict) else {}
@@ -305,6 +307,44 @@ def validate_direct_semantic_turn(
         required_secondary_speakers, mary_text,
         automatic=automatic_row, user_character=user_character,
     )
+    dialogue_turns = [line.strip() for line in _clean(mary_text).splitlines()
+                      if re.match(r"^\s*[—–-]\s+", line)]
+    speaker_format_invalid = len(dialogue_turns) >= 2 and any(
+        not _spoken_sequence(line) for line in dialogue_turns
+    )
+    if not dialogue_validation["ok"] or speaker_format_invalid:
+        issues = []
+        if speaker_format_invalid:
+            issues.append("Identifique nominalmente cada fala, preservando seu texto e a ordem.")
+        if dialogue_validation["missing"]:
+            issues.append("Participações ausentes: " + ", ".join(dialogue_validation["missing"]))
+        elif not dialogue_validation["order_ok"]:
+            issues.append("Sequência verbal autoral incorreta.")
+        if dialogue_validation["forbidden_user_speech"]:
+            issues.append("Fala não autorizada do personagem do usuário.")
+        return {
+            "fulfilled": False, "local": True,
+            "failed_components": ["speech"],
+            "missing": " ".join(issues) + " Ordem esperada: " + " → ".join(required_secondary_speakers),
+            "scene_completion": {"dialogue_sequence": dialogue_validation,
+                                 "missing_secondary_speakers": dialogue_validation["missing"]},
+        }
+
+    reusable = {}
+    if previous:
+        old_parts, old_result = previous
+        old_json = old_result.get("parsed_response", {})
+        if old_parts["speech"] == mary_text and old_parts["action"] == mary_action:
+            old_actions = old_result.get("scene_completion", {}).get("authored_action_evaluations", [])
+            if old_actions and all(item["fulfilled"] for item in old_actions):
+                reusable["acoes_autorais"] = old_json["acoes_autorais"]
+        if old_parts["speech"] == mary_text and old_result.get("objectives_fulfilled"):
+            old_objectives = old_result.get("elements", [])
+            if old_objectives and all(
+                item["optional"] or item["source"] in {"MARY", "USUÁRIO"}
+                for item in old_objectives
+            ):
+                reusable["objetivos_guia"] = old_json["objetivos_guia"]
     authored_actions = _authored_physical_actions(_clean(row.get("action_guide")))
     explicit_physical_required = _explicit_physical_requirement(
         speech_guide=interpret_direction if interpret_mode else speech_guide,
@@ -335,19 +375,14 @@ def validate_direct_semantic_turn(
         history.append(source + ": " + content)
     if _clean(user_scene_direction):
         conversation_entries.append(("USUÁRIO", _clean(user_scene_direction)))
-        history.append("DIREÇÃO/ENCENAÇÃO DO USUÁRIO: " + _clean(user_scene_direction))
     if _clean(user_text):
         conversation_entries.append(("USUÁRIO", _clean(user_text)))
-        history.append("FALA DO USUÁRIO: " + _clean(user_text))
     if _clean(mary_text):
         conversation_entries.append(("MARY", _clean(mary_text)))
-        history.append("MARY: " + _clean(mary_text))
     if _clean(mary_action):
         conversation_entries.append(("MARY_ACAO", _clean(mary_action)))
-        history.append("ACAO REALIZADA POR MARY: " + _clean(mary_action))
     if _clean(mary_thought):
         conversation_entries.append(("MARY_PENSAMENTO", _clean(mary_thought)))
-        history.append("PENSAMENTO DE MARY: " + _clean(mary_thought))
     conversation = "\n".join(history) or "(sem histórico da linha)"
 
     authoritative = (
@@ -407,7 +442,7 @@ def validate_direct_semantic_turn(
         + (obligation_text if obligation_exists else "(nenhuma)")
         + "\n\nFATOS/DECISÕES RECENTES DO USUÁRIO — TRECHOS LITERAIS ATERRADOS\n"
         + ("\n".join(f"- {value}" for value in grounded_recent_facts) or "(nenhum)")
-        + "\n\nCONVERSA DA LINHA ATIVA\n"
+        + "\n\nCONVERSA ANTERIOR DA LINHA ATIVA\n"
         + conversation
         + "\n\nRESPOSTA ATUAL DE MARY\n"
         + (_clean(mary_text) or "(sem fala neste turno)")
@@ -456,6 +491,29 @@ def validate_direct_semantic_turn(
         "\"cumpriu\":true,\"faltou\":\"\",\"motivo\":\"\"}."
     )
 
+    if previous:
+        old_parts, _ = previous
+        changed = [label for channel, label, text in (
+            ("action", "AÇÃO", mary_action), ("speech", "FALA", mary_text),
+            ("thought", "PENSAMENTO", mary_thought),
+        ) if old_parts[channel] != text]
+        payload += (
+            "\n\nREVALIDAÇÃO: canais alterados: " + ", ".join(changed)
+            + ". Confira esses canais e suas relações com os demais: continuidade, fatos, "
+            "revelação e conclusão da cena continuam obrigatórios."
+        )
+    if reusable:
+        payload += "\nPareceres anteriores reaproveitados pelo Python. Omita estes campos: " + ", ".join(reusable)
+    if technical_feedback:
+        payload += "\n\nNOVA AVALIAÇÃO TÉCNICA: corrija apenas o parecer anterior. Falha: " + technical_feedback
+    payload += (
+        "\nSe reprovar coerência, naturalidade, contradição ou revelação, preencha trecho_mary "
+        "com citação literal contínua do canal que deve ser corrigido. "
+        "Nos pareceres reprovados, inclua componentes (lista com action, speech ou thought) "
+        "quando os canais afetados não estiverem claros pela citação. Em cena_atual, "
+        "informe componentes para indicar se falta uma ação, fala ou ambos."
+    )
+
     started = time.perf_counter()
     raw = chat(
         api_key=api_key,
@@ -501,8 +559,7 @@ def validate_direct_semantic_turn(
         parse_error = str(exc)
         parsed = {}
 
-    conversation_norm = conversation.casefold()
-    response_norm = _clean(mary_text).casefold()
+    parsed.update(reusable)
 
     objectives = parsed.get("objetivos_guia", [])
     if not isinstance(objectives, list):
@@ -561,37 +618,6 @@ def validate_direct_semantic_turn(
         "mary_excerpt": _clean(coherence_raw.get("trecho_mary")),
         "correction": _clean(coherence_raw.get("correcao")),
     }
-
-    # Requisito de legibilidade: em turnos com multiplas falas, o nome do
-    # personagem acompanha cada intervencao. Isso nao altera a autoria.
-    dialogue_turns = [line.strip() for line in _clean(mary_text).splitlines()
-                      if re.match(r"^\s*[—–-]\s+", line)]
-    unlabeled_turns = [line for line in dialogue_turns
-                       if not re.match(r"^[—–-]\s*[^\W\d_]+(?:[-’'][^\W\d_]+)*(?:[ \t]+[^\W\d_]+(?:[-’'][^\W\d_]+)*)*[ \t]*:", line)]
-    speaker_format_invalid = len(dialogue_turns) >= 2 and bool(unlabeled_turns)
-    if speaker_format_invalid:
-        conversation_consistency["ok"] = False
-        conversation_consistency["issue"] = "Diálogo de múltiplas personagens sem atribuição nominal em cada fala."
-        conversation_consistency["correction"] = (
-            "Identifique cada turno com o nome da personagem seguido de dois-pontos, "
-            "conservando integralmente as falas e a ordem. Não crie nem exclua acontecimentos."
-        )
-
-    if not dialogue_validation["ok"]:
-        issues = []
-        if dialogue_validation["missing"]:
-            issues.append("Participações ausentes: " + ", ".join(dialogue_validation["missing"]))
-        elif not dialogue_validation["order_ok"]:
-            issues.append("Sequência verbal autoral incorreta")
-        if dialogue_validation["forbidden_user_speech"]:
-            issues.append("Fala não autorizada do personagem do usuário")
-        conversation_consistency["ok"] = False
-        conversation_consistency["issue"] = "; ".join(filter(None, [conversation_consistency["issue"], *issues]))
-        conversation_consistency["mary_excerpt"] = _clean(mary_text)[:240]
-        conversation_consistency["correction"] = (
-            "Respeite a sequência nominal: " + (" → ".join(required_secondary_speakers) or "(nenhuma fala delegada)")
-            + ". Identifique cada fala e não gere fala do personagem do usuário sem autorização."
-        )
 
     natural_raw = parsed.get("naturalidade", {})
     if not isinstance(natural_raw, dict):
@@ -797,11 +823,82 @@ def validate_direct_semantic_turn(
         and not missing_secondary_speakers
     )
 
-    missing_parts = []
-    if not dialogue_validation["ok"]:
-        missing_parts.append(conversation_consistency["issue"])
-    for name in missing_secondary_speakers:
-        missing_parts.append(f"Falta fala identificável de {name}, exigida pela direção autoral da linha")
+    technical = []
+    if not parse_error:
+        for field, flag in (
+            ("cena_atual", "cumprida"), ("coerencia_conversacional", "ok"),
+            ("naturalidade", "ok"), ("contradicao_dura", "existe"),
+            ("violacao_revelacao", "existe"),
+            *((("pensamento_autoral", "ok"),) if thought_required_to_check else ()),
+            *((("obrigacao_usuario", "atendida"),) if obligation_exists else ()),
+        ):
+            report = parsed.get(field)
+            if not isinstance(report, dict) or not isinstance(report.get(flag), bool):
+                technical.append(f"Campo obrigatório inválido: {field}.{flag}")
+        if speech_guide and not interpret_mode and not isinstance(parsed.get("objetivos_guia"), list):
+            technical.append("Campo obrigatório inválido: objetivos_guia")
+        if any(
+            isinstance(item, dict) and item.get("alcancado") and not _guide_objective_is_optional(
+                _clean(item.get("objetivo")), speech_guide
+            ) and not _evidence_source(_clean(item.get("evidencia")), conversation_entries)
+            for item in objectives
+        ):
+            technical.append("Objetivo declarado cumprido sem citação literal válida")
+        for index, item in enumerate(normalized_actions):
+            raw_item = action_assessments[index] if index < len(action_assessments) else None
+            if not isinstance(raw_item, dict) or not isinstance(raw_item.get("cumprida"), bool):
+                technical.append(f"Parecer ausente ou inválido para {item['id']}")
+            elif item["reason"].startswith("Identificador") or (
+                raw_item["cumprida"] and not _evidence_source(_clean(raw_item.get("evidencia")), [
+                    ("MARY_ACAO", _clean(mary_action)), ("MARY_FALA", _clean(mary_text)),
+                ])
+            ):
+                technical.append(f"Identificação ou evidência inválida para {item['id']}")
+        if scene_claim and physical_required and not authored_actions and not physical_evidence:
+            if evidence and not evidence_grounded:
+                technical.append("Citação de execução física ausente da atuação atual")
+
+    failed = set()
+    if not all_objectives or not normalized_obligation["satisfied"]:
+        failed.add("speech")
+    if not scene_completion["fulfilled"]:
+        declared = scene_raw.get("componentes")
+        scene_channels = (
+            {channel for channel in ("action", "speech", "thought") if channel in declared}
+            if isinstance(declared, list) else set()
+        )
+        if physical_required and not physical_evidence:
+            scene_channels.add("action")
+        failed.update(scene_channels or {"speech"})
+    if not thought_alignment["ok"]:
+        failed.add("thought")
+    excerpts = {"action": mary_action, "speech": mary_text, "thought": mary_thought}
+    for rejected, report in (
+        (not bool(coherence_raw.get("ok", True)), coherence_raw),
+        (not bool(natural_raw.get("ok", True)), natural_raw),
+        (hard_contradiction["exists"], contradiction_raw),
+        (revelation_violation["exists"], revelation_raw),
+    ):
+        if not rejected:
+            continue
+        declared = report.get("componentes")
+        cited = {
+            channel for channel, text in excerpts.items()
+            if _evidence_source(_clean(report.get("trecho_mary")), [(channel, text)])
+        }
+        if isinstance(declared, list):
+            cited.update(channel for channel in excerpts if channel in declared)
+        failed.update(cited or {"speech", "action"})
+    missing_parts = [
+        _clean(report.get("issue") or report.get("correction"))
+        for rejected, report in (
+            (not conversation_consistency["ok"], conversation_consistency),
+            (not naturalness["ok"], naturalness),
+            (hard_contradiction["exists"], hard_contradiction),
+            (revelation_violation["exists"], revelation_violation),
+        ) if rejected
+    ]
+    missing_parts = [part for part in missing_parts if part]
     if not scene_completion["fulfilled"]:
         missing_parts.append(scene_completion["missing"] or "acontecimento central da linha ainda nao ocorreu")
     if obligation_exists and not normalized_obligation["satisfied"]:
@@ -813,7 +910,10 @@ def validate_direct_semantic_turn(
             missing_parts.append(item["requirement"])
 
     return {
-        "fulfilled": fulfilled,
+        "fulfilled": fulfilled and not technical,
+        "technical_issue": ". ".join(technical),
+        "failed_components": sorted(failed),
+        "objectives_fulfilled": all_objectives,
         "missing": "" if fulfilled else ("; ".join(missing_parts) or _clean(parsed.get("faltou"))),
         "reason": _clean(parsed.get("motivo")),
         "elements": normalized_objectives,

@@ -295,8 +295,11 @@ class TelegramNarrativeContractTest(unittest.TestCase):
             speech = tg._generate(row, _rows(), [], "", "fake-model", interlocutor="Silvia")
         self.assertEqual(speech, "Olá!")
         self.assertEqual(writer.call_count, 2)
-        self.assertIn("Cumprimentar Silvia", writer.call_args.kwargs["messages"][0]["content"])
-        self.assertEqual(audit.call_args.args[1], "generation_retry")
+        self.assertIn("Cumprimentar Silvia", writer.call_args.kwargs["messages"][-1]["content"])
+        self.assertEqual(
+            [call.kwargs["error_type"] for call in audit.call_args_list],
+            ["REJECTED", "APPROVED"],
+        )
         transport.assert_not_called()
 
     def test_second_semantic_rejection_is_classified_and_not_sent(self):
@@ -475,7 +478,6 @@ class TelegramNarrativeContractTest(unittest.TestCase):
                  "speech": "Oi!", "thought": "", "action": ""
              }), \
              patch.object(tg, "sanitize_mary_output", return_value="Oi!"), \
-             patch.object(tg, "looks_like_action_narration", return_value=False), \
              patch.object(tg, "validate_direct_semantic_turn",
                           return_value={"fulfilled": True}):
             tg._generate(row, _rows("Recebido2"), [], "Oi, Mary!",

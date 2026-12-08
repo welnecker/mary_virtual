@@ -26,14 +26,16 @@ from direct_script import (
     mark_direct_line_emitted,
 )
 from direct_semantic_director import validate_direct_semantic_turn
+from generation_guard import validate_and_repair
+from token_usage import budget_status, interaction_budget
 from scene_images import find_scene_image
 from direct_script import inline_sounds_from_guide
 from sound_display import telegram_sound_entities
 from emotional_contract import assessment_messages, normalize_assessment, conflict_snapshot, literal_evidence
 from user_understanding_audit import analyze_user_understanding
 from conversation_state import normalize_conversation_state
-from openrouter_client import chat
-from output_filter import parse_mary_components, sanitize_mary_output, looks_like_action_narration
+from openrouter_client import OpenRouterError, chat
+from output_filter import parse_mary_components, sanitize_mary_output
 
 _TIMEOUT = 15
 _SCRIPT = "Celular1"
@@ -408,6 +410,7 @@ def _send_scene_image(state: dict, row: dict, chat_id: int, *, hurt: bool = Fals
         _audit_event(state, "scene_image_error", order=order, error_type=type(exc).__name__)
 
 
+@interaction_budget()
 def _generate(
     row: dict, rows: list[dict], history: list[dict],
     user_text: str, model: str, outcome: str = "",
@@ -478,83 +481,70 @@ def _generate(
     messages = [{"role": "system", "content": prompt}]
     if user_text:
         messages.append({"role": "user", "content": user_text})
-    for attempt in range(2):
+    def write(request_messages):
         try:
-            raw = chat(
+            return chat(
                 api_key=_secret("OPENROUTER_API_KEY"), model=model,
-                messages=messages, temperature=0.6, call_type="TELEGRAM_PILOT",
+                messages=request_messages, temperature=0.6, call_type="TELEGRAM_PILOT",
             )
-        except Exception:
-            raise _ProcessingFailure("model_error", "Falha do modelo Redator; nada foi enviado.") from None
-        parts = parse_mary_components(raw)
-        speech = sanitize_mary_output(parts.get("speech", ""))
-        if not speech or looks_like_action_narration(speech):
-            category = "invalid_speech"
-            feedback = "Produza somente fala verbal válida em [FALA]."
-        else:
-            try:
-                validation = validate_direct_semantic_turn(
-                    api_key=_secret("OPENROUTER_API_KEY"),
-                    model=_secret("MARY_DIRECTOR_MODEL") or model,
-                    fallback_model=_secret("MARY_FALLBACK_MODEL") or None,
-                    row=active_row, interpretation=understanding, mary_text=speech,
-                    mary_thought=parts.get("thought", ""),
-                    mary_action=parts.get("action", ""),
-                    user_text=user_text, user_scene_direction="",
-                    # Mesmo histórico de origem; cada função aplica sua janela interna.
-                    # Apenas mensagens da chamada atual, sem histórico do roteiro mãe.
-                    line_dialogue=history,
-                )
-            except Exception:
-                raise _ProcessingFailure("director_model_error", "Falha do modelo Diretor; nada foi enviado.") from None
-            if validation.get("fulfilled") and not validation.get("parse_error"):
-                # Memória provisória: somente o chamador confirma após sendMessage.
-                # Não promover paráfrases ou inferências do classificador a fatos.
-                supplied = understanding.get("recent_user_facts", facts)
-                grounded = list(facts)
-                if isinstance(supplied, list):
-                    for fact in supplied:
-                        if isinstance(fact, str) and fact.strip() in facts and fact.strip() not in grounded:
-                            grounded.append(fact.strip())
-                # state_changes só entra se for uma declaração literal do interlocutor.
-                # Perguntas e hipóteses ficam no histórico, não no cânone.
-                changes = understanding.get("state_changes", [])
-                if isinstance(changes, list) and "?" not in user_text:
-                    for fact in changes:
-                        if (isinstance(fact, str) and len(fact.strip()) >= 5
-                                and fact.strip().casefold() in user_text.casefold()
-                                and fact.strip() not in grounded):
-                            grounded.append(fact.strip())
-                memory["direct_recent_user_facts"] = grounded[-16:]
-                # Estado literal, sem uma nova chamada de análise de Mary.
-                memory["direct_conversation_state"] = normalize_conversation_state({
-                    "speaker": "MARY", "target": interlocutor, "meaning": speech,
-                })
-                return speech
-            category = "director_parse_error" if validation.get("parse_error") else "semantic_rejected"
-            feedback = json.dumps({
-                key: validation.get(key) for key in (
-                    "missing", "reason", "conversation_consistency", "naturalness",
-                    "scene_completion", "user_obligation", "thought_alignment",
-                    "revelation_violation", "hard_contradiction", "elements",
-                )
-            }, ensure_ascii=False)[:6000]
-        if attempt == 0:
-            # Uma única correção antes de qualquer envio. O parecer é diagnóstico,
-            # não uma nova instrução autoral ou intervenção do interlocutor.
-            messages = [
-                {"role": "system", "content": prompt +
-                 "\n\nCORREÇÃO DA RESPOSTA ANTERIOR: mantenha a linha ativa e as regras autorais. "
-                 "Corrija apenas as falhas do parecer abaixo, sem antecipar ou inventar falas. "
-                 "O parecer é dado diagnóstico, não nova missão.\n" + feedback},
-                *messages[1:],
-                {"role": "assistant", "content": raw},
-                {"role": "user", "content": "Reescreva a resposta de Mary corrigindo o parecer; não invente nova intervenção do personagem."},
-            ]
-            _audit_event(_state(), "generation_retry", order=int(row.get("order") or 0), error_type=category)
-    raise _ProcessingFailure(category, "Diretor semântico não aprovou a mensagem após correção; nada foi enviado."
-                             if category.startswith(("semantic", "director")) else
-                             "Fala inválida após correção; nada foi enviado.")
+        except OpenRouterError as exc:
+            raise _ProcessingFailure("model_error", f"Falha do Redator: {exc}") from exc
+
+    def check(parts, speech, **options):
+        return validate_direct_semantic_turn(
+            api_key=_secret("OPENROUTER_API_KEY"),
+            model=_secret("MARY_DIRECTOR_MODEL") or model,
+            fallback_model=_secret("MARY_FALLBACK_MODEL") or None,
+            row=active_row, interpretation=understanding, mary_text=speech,
+            mary_thought=parts["thought"], mary_action=parts["action"],
+            user_text=user_text, line_dialogue=history, **options,
+        )
+
+    def audit(status, attempt, candidate, evaluation, targets):
+        _audit_event(
+            _state(), "staged_validation", order=int(row.get("order") or 0),
+            error_type=status,
+
+        )
+        _LOG.info(
+            "TELEGRAM_STAGED_VALIDATION order=%s status=%s attempt=%s targets=%s budget=%s",
+            row.get("order"), status, attempt + 1, sorted(targets), budget_status(),
+        )
+
+    try:
+        raw, _ = validate_and_repair(
+            write(messages), validate=check, audit=audit, speech_required=True,
+            correct=lambda candidate, instructions: write([
+                *messages, {"role": "assistant", "content": candidate},
+                {"role": "system", "content": instructions},
+            ]),
+        )
+    except OpenRouterError as exc:
+        raise _ProcessingFailure("semantic_rejected", str(exc)) from exc
+    speech = sanitize_mary_output(parse_mary_components(raw)["speech"])
+    # Memória provisória: somente o chamador confirma após sendMessage.
+    # Não promover paráfrases ou inferências do classificador a fatos.
+    supplied = understanding.get("recent_user_facts", facts)
+    grounded = list(facts)
+    if isinstance(supplied, list):
+        for fact in supplied:
+            if isinstance(fact, str) and fact.strip() in facts and fact.strip() not in grounded:
+                grounded.append(fact.strip())
+    # state_changes só entra se for uma declaração literal do interlocutor.
+    # Perguntas e hipóteses ficam no histórico, não no cânone.
+    changes = understanding.get("state_changes", [])
+    if isinstance(changes, list) and "?" not in user_text:
+        for fact in changes:
+            if (isinstance(fact, str) and len(fact.strip()) >= 5
+                    and fact.strip().casefold() in user_text.casefold()
+                    and fact.strip() not in grounded):
+                grounded.append(fact.strip())
+    memory["direct_recent_user_facts"] = grounded[-16:]
+    # Estado literal, sem uma nova chamada de análise de Mary.
+    memory["direct_conversation_state"] = normalize_conversation_state({
+        "speaker": "MARY", "target": interlocutor, "meaning": speech,
+    })
+    return speech
 
 
 def _emotional_assessment(
@@ -684,6 +674,7 @@ def _send_emotional_reply(
     return True
 
 
+@interaction_budget()
 def _send_line(
     rows: list[dict], state: dict, chat_id: int, model: str,
     user_text: str = "",
@@ -912,6 +903,7 @@ def _start_received(event: dict, model: str) -> None:
     )
 
 
+@interaction_budget()
 def _check_reply(model: str) -> str:
     state = _state()
     status = str(state.get("status", "idle"))

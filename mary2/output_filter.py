@@ -247,3 +247,24 @@ def _format_dialogue_body(text: str) -> str:
         if current:
             result.append(" ".join(current))
     return "\n\n".join(result)
+
+
+_INTERNAL_TURN_RE = re.compile(
+    r"(?im)^\s*#\s*turno\s+d[oa]\s+(?:usu[aá]ri[oa]|assistente|mary)\s*:"
+)
+_INTERNAL_ECHO_RE = re.compile(
+    r"(?im)^\s*(?:guardrails do runtime|corre[cç][aã]o interna da linha|"
+    r"corre[cç][aã]o de formato|resposta anterior)\s*:"
+)
+
+
+def direct_output_issue(raw: str) -> str:
+    """Reject protocol text before parsing it as legacy dialogue."""
+    if not str(raw or "").strip():
+        return "Resposta vazia."
+    if _INTERNAL_TURN_RE.search(raw) or _INTERNAL_ECHO_RE.search(raw):
+        return "Marcador interno ou instrução ecoada na resposta."
+    parts = parse_mary_components(raw)
+    if not (parts["action"] or parts["thought"]) and parts["speech"].casefold() in {"prosseguir", "prosseguir."}:
+        return "Comando de navegação no lugar da atuação."
+    return ""
