@@ -62,3 +62,38 @@ def test_scene_evidence_normalization_same_words():
     response = "**Mary:** Tudo bem, eu aceito o desafio."
     evidence = "Mary: Tudo bem, eu aceito o desafio."
     assert module._normalize_evidence_text(evidence) in module._normalize_evidence_text(response)
+
+
+def test_slash_between_named_turns_matches_literal_lines():
+    dialogue = "Mary: Vamos sair...\nSilvia: Sim, vamos.\nMary: Então bora!"
+    evidence = "Mary: Vamos sair... / Silvia: Sim, vamos. / Mary: Então bora!"
+    assert module._evidence_source(evidence, [("MARY", dialogue)]) == "MARY"
+
+
+def test_slash_with_bold_labels_and_blank_lines():
+    dialogue = "**Mary:** Vamos sair?\n\n**Silvia:** Claro!"
+    evidence = "Mary: Vamos sair? / **Silvia:** Claro!"
+    assert module._evidence_source(evidence, [("MARY", dialogue)]) == "MARY"
+
+
+def test_slash_cannot_hide_changed_words_or_speaker():
+    entries = [("MARY", "Mary: Vamos sair...\nSilvia: Sim, vamos.")]
+    assert module._evidence_source("Mary: Vamos sair... / Silvia: Não vamos.", entries) == ""
+    assert module._evidence_source("Mary: Vamos sair... / Ana: Sim, vamos.", entries) == ""
+
+
+def test_slash_cannot_reorder_or_skip_turns():
+    entries = [("MARY", "Mary: Vamos sair.\nSilvia: Um momento.\nMary: Então bora!")]
+    assert module._evidence_source("Mary: Então bora! / Silvia: Um momento.", entries) == ""
+    assert module._evidence_source("Mary: Vamos sair. / Mary: Então bora!", entries) == ""
+
+
+def test_slash_cannot_join_sources_or_arbitrary_prose():
+    assert module._evidence_source(
+        "Mary: Vamos sair. / Silvia: Claro!",
+        [("MARY", "Mary: Vamos sair."), ("USUÁRIO", "Silvia: Claro!")],
+    ) == ""
+    assert module._evidence_source("café / chá", [("MARY", "café\nchá")]) == ""
+    assert module._evidence_source("Mary: Vamos sair. / Silvia: Claro!", [
+        ("MARY", "Mary: Vamos sair. Silvia: Claro!"),
+    ]) == ""
