@@ -37,7 +37,7 @@ def test_evidence_cannot_be_reused_from_another_position():
     result[1]["evidencia"] = actual[2]["text"]
     result[4]["evidencia"] = actual[1]["text"]
     normalized, technical = _check_positional_moves(guide, actual, result)
-    assert not technical
+    assert len(technical) == 2
     assert not normalized[1]["found"] and not normalized[4]["found"]
 
 def test_missing_or_wrong_id_is_technical():
@@ -138,3 +138,34 @@ def test_temporal_contract_requires_report_and_literal_channel_evidence():
     assert len(technical) == 2
     assert _check_temporal_report(False, {}, "Pensamento real.", "Mary: Olá.") == ({}, [])
     assert _temporal_contract_example(False) == ""
+
+
+def test_colloquial_evidence_normalization_preserves_original_speech():
+    guide = authored_dialogue_moves("Interpretar Silvia: Responda à amiga.")
+    actual = _spoken_moves("Silvia: Eu nem quero saber... mas digo uma coisa... não é pra qualquer um não, viu?")
+    report = [{"id": "fala_1", "cumprida": True,
+               "evidencia": "Eu nem quero saber... mas digo uma coisa... não é para qualquer um não, viu?"}]
+    normalized, technical = _check_positional_moves(guide, actual, report)
+    assert not technical and normalized[0]["found"]
+    assert normalized[0]["evidence"] == actual[0]["text"]
+    assert "pra" in normalized[0]["evidence"]
+
+
+def test_evidence_mismatch_is_technical_not_narrative():
+    guide = authored_dialogue_moves("Interpretar Silvia: Responda à amiga.")
+    actual = _spoken_moves("Silvia: Não é pra qualquer um.")
+    report = [{"id": "fala_1", "cumprida": True, "evidencia": "É para todo mundo."}]
+    normalized, technical = _check_positional_moves(guide, actual, report)
+    assert technical and not normalized[0]["found"]
+    report[0]["cumprida"] = False
+    report[0]["evidencia"] = ""
+    normalized, technical = _check_positional_moves(guide, actual, report)
+    assert not technical and not normalized[0]["found"]
+
+
+def test_colloquial_normalization_does_not_change_other_words():
+    from direct_semantic_director import _normalize_positional_evidence
+    assert _normalize_positional_evidence("pra") == _normalize_positional_evidence("para")
+    assert _normalize_positional_evidence("prato") == "prato"
+    assert _normalize_positional_evidence("parada") == "parada"
+    assert _normalize_positional_evidence("não pra mim") != _normalize_positional_evidence("para mim")

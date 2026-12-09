@@ -378,6 +378,12 @@ def _objective_contract_example(positional: bool, expected_moves: list[dict]) ->
     return '"objetivos_guia":' + json.dumps(items, ensure_ascii=False, separators=(",", ":")) + ","
 
 
+def _normalize_positional_evidence(value: str) -> str:
+    """Equivalências superficiais controladas, apenas para falas posicionais."""
+    value = _normalize_evidence_text(value)
+    return re.sub(r"\b(?:pra|para)\b", "para", value)
+
+
 def _check_positional_moves(expected: list[dict], actual: list[dict], reports) -> tuple[list[dict], list[str]]:
     """Confere identidade e evidência dentro do movimento correspondente."""
     normalized, technical = [], []
@@ -388,16 +394,21 @@ def _check_positional_moves(expected: list[dict], actual: list[dict], reports) -
             technical.append(f"Parecer inválido para {guide['id']}")
             continue
         evidence = _clean(report.get("evidencia"))
-        # A literal citation must be in the corresponding actual block, not
-        # merely somewhere in the dialogue, thought, action or history.
-        valid = bool(evidence and _normalize_evidence_text(evidence) in _normalize_evidence_text(spoken["text"]))
+        # Check only the actual block at this position, never another turn.
+        literal = bool(evidence and _normalize_evidence_text(evidence) in _normalize_evidence_text(spoken["text"]))
+        normalized_evidence = _normalize_positional_evidence(evidence)
+        valid = bool(normalized_evidence and normalized_evidence in _normalize_positional_evidence(spoken["text"]))
         fulfilled = report["cumprida"] and valid
         reason = _clean(report.get("motivo"))
         if report["cumprida"] and not valid:
             reason = "Evidência não pertence à participação correspondente."
+            technical.append(f"Evidência inválida para {guide['id']}: copie literalmente a fala pareada, sem paráfrase.")
+        # If the director normalized colloquial spelling, retain the original
+        # actual block as grounded evidence instead of publishing its altered quote.
+        grounded_evidence = (evidence if literal else spoken["text"]) if valid else ""
         normalized.append({"requirement": f"{guide['id']} {guide['speaker']}: {guide['direction']}",
                            "optional": False, "found": fulfilled, "source": "MARY" if valid else "",
-                           "claimed_source": "MARY", "evidence": evidence if valid else "",
+                           "claimed_source": "MARY", "evidence": grounded_evidence,
                            "invalid_guide_evidence": False, "reason": reason})
     return normalized, technical
 
