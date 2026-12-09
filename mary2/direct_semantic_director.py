@@ -290,6 +290,18 @@ def _spoken_moves(text: str) -> list[dict]:
     return moves
 
 
+def _objective_contract_example(positional: bool, expected_moves: list[dict]) -> str:
+    """A single objective schema matching the active validator."""
+    if positional:
+        items = [
+            {"id": move["id"], "cumprida": True, "motivo": "", "evidencia": ""}
+            for move in expected_moves
+        ]
+    else:
+        items = [{"objetivo": "", "alcancado": True, "fonte": "USUÁRIO", "evidencia": ""}]
+    return '"objetivos_guia":' + json.dumps(items, ensure_ascii=False, separators=(",", ":")) + ","
+
+
 def _check_positional_moves(expected: list[dict], actual: list[dict], reports) -> tuple[list[dict], list[str]]:
     """Confere identidade e evidência dentro do movimento correspondente."""
     normalized, technical = [], []
@@ -572,7 +584,7 @@ def validate_direct_semantic_turn(
            "considerando apenas os acontecimentos que o precedem. Não exija palavras literais. "
            "Em objetivos_guia devolva exatamente um item por movimento, na mesma ordem, "
            "com id fala_N, cumprida (booleano), motivo e evidencia literal extraída apenas da fala pareada. "
-           "Não reutilize outra posição nem pensamento como evidência. Este formato substitui o formato genérico de objetivos_guia abaixo. "
+           "Não reutilize outra posição nem pensamento como evidência. Use o formato JSON abaixo. "
            if positional else "")
         + "EVIDÊNCIAS: em cena_atual.evidencia e objetivos_guia.evidencia use citações literais contínuas da saída ou conversa, nunca resumos/paráfrases. Para várias falas, copie os nomes, palavras e quebras de linha originais; não insira barras ( / ), reticências editoriais ou outros separadores entre falas. Se faltar citação literal mas a ação parecer realizada, descreva a dúvida em cena_atual.faltou sem fabricar prova. Não mude o fato ocorrido só para ajustar a evidência. Preserve os campos do JSON. "
         + "Retorne somente JSON com: "
@@ -582,8 +594,8 @@ def validate_direct_semantic_turn(
         "\"pensamento_autoral\":{\"avaliado\":false,\"ok\":true,\"problema\":\"\",\"trecho_pensamento\":\"\",\"correcao\":\"\"},"
         "\"cena_atual\":{\"cumprida\":true,\"acao_fisica_obrigatoria\":false,\"acontecimento\":\"\",\"evidencia\":\"\",\"faltou\":\"\"},"
         "\"acoes_autorais\":[{\"id\":\"acao_1\",\"acao\":\"\",\"cumprida\":true,\"evidencia\":\"\"}],"
-        "\"objetivos_guia\":[{\"objetivo\":\"\",\"alcancado\":true,\"fonte\":\"USUÁRIO\",\"evidencia\":\"\"}],"
-        "\"contradicao_dura\":{\"existe\":false,\"fato_autoritativo\":\"\",\"trecho_mary\":\"\",\"correcao\":\"\"},"
+        + _objective_contract_example(positional, expected_moves)
+        + "\"contradicao_dura\":{\"existe\":false,\"fato_autoritativo\":\"\",\"trecho_mary\":\"\",\"correcao\":\"\"},"
         "\"violacao_revelacao\":{\"existe\":false,\"conteudo_reservado\":\"\",\"trecho_mary\":\"\",\"correcao\":\"\"},"
         "\"cumpriu\":true,\"faltou\":\"\",\"motivo\":\"\"}."
     )
@@ -603,6 +615,8 @@ def validate_direct_semantic_turn(
         payload += "\nPareceres anteriores reaproveitados pelo Python. Omita estes campos: " + ", ".join(reusable)
     if technical_feedback:
         payload += "\n\nNOVA AVALIAÇÃO TÉCNICA: corrija apenas o parecer anterior. Falha: " + technical_feedback
+        if positional:
+            payload += "\nFormato obrigatório dos objetivos: " + _objective_contract_example(True, expected_moves).rstrip(",")
     payload += (
         "\nSe reprovar coerência, naturalidade, contradição ou revelação, preencha trecho_mary "
         "com citação literal contínua do canal que deve ser corrigido. "

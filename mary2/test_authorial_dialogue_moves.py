@@ -3,7 +3,8 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from direct_script import authored_dialogue_moves
-from direct_semantic_director import _spoken_moves, _check_positional_moves
+from direct_semantic_director import _spoken_moves, _check_positional_moves, _objective_contract_example
+import json
 
 GUIDE = """Interpretar Coroa: Tudo bem.
 Interpretar Mary: interprete alívio com a fala do coroa
@@ -50,3 +51,28 @@ def test_multiline_and_same_speaker():
     actual = _spoken_moves("[FALA] Mary: Ufa!\nAinda bem.\nMary: Que fotos lindas.\n[PENSAMENTO] não é fala")
     assert len(actual) == 2
     assert actual[0]["text"] == "Mary: Ufa!\nAinda bem."
+
+
+def test_positional_contract_uses_exact_ids_and_boolean_field():
+    guide = authored_dialogue_moves(GUIDE)
+    example = json.loads("{" + _objective_contract_example(True, guide).rstrip(",") + "}")
+    items = example["objetivos_guia"]
+    assert [item["id"] for item in items] == [move["id"] for move in guide]
+    assert all(set(item) == {"id", "cumprida", "motivo", "evidencia"} for item in items)
+    assert all(isinstance(item["cumprida"], bool) for item in items)
+    actual = _spoken_moves(GOOD)
+    for item, spoken in zip(items, actual):
+        item["evidencia"] = spoken["text"]
+    normalized, technical = _check_positional_moves(guide, actual, items)
+    assert not technical and all(item["found"] for item in normalized)
+
+
+def test_legacy_contract_is_unchanged_and_not_mixed_with_positional():
+    example = json.loads("{" + _objective_contract_example(False, []).rstrip(",") + "}")
+    assert example == {"objetivos_guia": [
+        {"objetivo": "", "alcancado": True, "fonte": "USUÁRIO", "evidencia": ""}
+    ]}
+    guide = authored_dialogue_moves(GUIDE)
+    actual = _spoken_moves(GOOD)
+    _, technical = _check_positional_moves(guide, actual, example["objetivos_guia"] * len(guide))
+    assert len(technical) == len(guide)
