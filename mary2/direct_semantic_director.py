@@ -290,6 +290,51 @@ def _spoken_moves(text: str) -> list[dict]:
     return moves
 
 
+def trim_authorial_speech_tail(row: dict, speech: str) -> str:
+    """Remove só um excedente final nominal inequívoco; não reescreve falas."""
+    if not row.get("_authorial_choices") or not is_automatic_direct_row(row):
+        return speech
+    expected = [normalize_dialogue_name(move["speaker"])
+                for move in authored_dialogue_moves(row.get("speech_guide", ""))]
+    if not expected:
+        return speech
+    lines = speech.splitlines(keepends=True)
+    starts, names = [], []
+    for index, line in enumerate(lines):
+        # The same parser used by the director, without modifying source text.
+        if re.match(r"^\s*\[(?:FALA|AÇÃO|ACAO|PENSAMENTO)\]", line, re.I):
+            return speech
+        moves = _spoken_moves(line)
+        if moves:
+            starts.append(index)
+            names.append(normalize_dialogue_name(moves[0]["speaker"]))
+        elif not starts and line.strip():
+            return speech
+    if len(names) <= len(expected) or names[:len(expected)] != expected:
+        return speech
+    # Verify the full parser agrees with the raw line boundaries.
+    if names != [normalize_dialogue_name(move["speaker"]) for move in _spoken_moves(speech)]:
+        return speech
+    return "".join(lines[:starts[len(expected)]]).rstrip()
+
+
+def previous_published_segment(records: list[dict], chapter_instance_id: str) -> str:
+    """Contexto literal da última interação do capítulo, não evidência atual."""
+    if not chapter_instance_id:
+        return ""
+    for record in reversed(records):
+        if str(record.get("chapter_instance_id") or "") != str(chapter_instance_id):
+            continue
+        speech = _clean(record.get("mary_text"))
+        action = _clean(record.get("mary_action"))
+        if speech or action:
+            return "\n".join(filter(None, (
+                "Ação: " + action if action else "",
+                "Falas:\n" + speech if speech else "",
+            )))
+    return ""
+
+
 def _objective_contract_example(positional: bool, expected_moves: list[dict]) -> str:
     """A single objective schema matching the active validator."""
     if positional:
@@ -370,6 +415,7 @@ def validate_direct_semantic_turn(
     user_character: str = "",
     previous=None,
     technical_feedback: str = "",
+    previous_published: str = "",
 ) -> dict:
     """Valida em uma só chamada: finalidade da linha + consistência factual dura."""
     obligation = interpretation.get("user_obligation", {}) if isinstance(interpretation, dict) else {}
@@ -545,6 +591,14 @@ def validate_direct_semantic_turn(
         + (obligation_text if obligation_exists else "(nenhuma)")
         + "\n\nFATOS/DECISÕES RECENTES DO USUÁRIO — TRECHOS LITERAIS ATERRADOS\n"
         + ("\n".join(f"- {value}" for value in grounded_recent_facts) or "(nenhum)")
+        + (
+            "\n\nÚLTIMO SEGMENTO PUBLICADO — CONTINUIDADE, NÃO EVIDÊNCIA DA LINHA ATUAL\n"
+            + _clean(previous_published)
+            + "\nConsidere este diálogo para avaliar continuidade e naturalidade; evite repetir falas e "
+              "reações já realizadas, salvo quando a direção autoral justificar. "
+              "Não use este segmento como evidência de execução da linha atual."
+            if row.get("_authorial_choices") and _clean(previous_published) else ""
+        )
         + "\n\nCONVERSA ANTERIOR DA LINHA ATIVA\n"
         + conversation
         + "\n\nRESPOSTA ATUAL DE MARY\n"

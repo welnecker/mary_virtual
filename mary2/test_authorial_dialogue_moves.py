@@ -76,3 +76,34 @@ def test_legacy_contract_is_unchanged_and_not_mixed_with_positional():
     actual = _spoken_moves(GOOD)
     _, technical = _check_positional_moves(guide, actual, example["objetivos_guia"] * len(guide))
     assert len(technical) == len(guide)
+
+
+from direct_semantic_director import trim_authorial_speech_tail, previous_published_segment
+
+def test_only_unambiguous_trailing_moves_are_trimmed():
+    row = {"_authorial_choices": True, "interaction_mode": "automatico", "speech_guide": GUIDE}
+    extra = GOOD + "\nMary: Desfiles de moda! Que chique."
+    assert trim_authorial_speech_tail(row, extra) == GOOD
+    assert trim_authorial_speech_tail(row, GOOD) == GOOD
+    missing = GOOD.replace("Mary: Ufa, ainda bem!\n", "")
+    assert trim_authorial_speech_tail(row, missing) == missing
+    inserted = GOOD.replace("Silvia: Pare", "Coroa: Outra fala.\nSilvia: Pare")
+    assert trim_authorial_speech_tail(row, inserted) == inserted
+    assert trim_authorial_speech_tail({**row, "_authorial_choices": False}, extra) == extra
+
+def test_trim_preserves_original_multiline_and_markdown():
+    row = {"_authorial_choices": True, "interaction_mode": "automatico",
+           "speech_guide": "Interpretar Mary: Cumprimente.\nInterpretar Coroa: Responda."}
+    text = "**Mary:** Olá!\nTudo bem?\n**Coroa:** Tudo ótimo."
+    assert trim_authorial_speech_tail(row, text + "\nMary: Outra pergunta.") == text
+
+def test_last_published_segment_is_scoped_to_chapter():
+    records = [
+        {"chapter_instance_id": "a", "mary_text": "Mary: antiga"},
+        {"chapter_instance_id": "b", "mary_text": "Mary: última", "mary_action": "Mary acena."},
+        {"chapter_instance_id": "b", "mary_text": ""},
+        {"chapter_instance_id": "c", "mary_text": "Mary: outro capítulo"},
+    ]
+    assert previous_published_segment(records, "b") == "Ação: Mary acena.\nFalas:\nMary: última"
+    assert previous_published_segment(records, "missing") == ""
+    assert previous_published_segment(records, "") == ""

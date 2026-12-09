@@ -25,7 +25,7 @@ def _render(parts):
     )
 
 
-def validate_and_repair(original, *, validate, correct, audit, thought_disabled=False, speech_required=False):
+def validate_and_repair(original, *, validate, correct, audit, thought_disabled=False, speech_required=False, trim_speech=None):
     """Return the approved raw candidate and evaluation, or raise before publication."""
     raw = original
     targets = set()
@@ -42,7 +42,6 @@ def validate_and_repair(original, *, validate, correct, audit, thought_disabled=
         if thought_disabled:
             parts["thought"] = ""
         speech = sanitize_mary_output(parts["speech"])
-        key = (parts["action"], speech, parts["thought"])
         invalid_patch = bool(patch_issue)
         issue = patch_issue or direct_output_issue(raw)
         patch_issue = ""
@@ -52,6 +51,17 @@ def validate_and_repair(original, *, validate, correct, audit, thought_disabled=
             targets = set(_LABELS) - ({"thought"} if thought_disabled else set())
         elif not issue and not (speech or parts["action"]):
             targets, issue = {"action", "speech"}, "Falta ação ou fala válida."
+
+        if not issue and trim_speech is not None:
+            trimmed = trim_speech(parts["speech"])
+            if trimmed != parts["speech"]:
+                parts["speech"] = trimmed
+                raw = _render(parts)
+                speech = sanitize_mary_output(trimmed)
+                audit("LOCAL_TAIL_TRIMMED", attempt, raw, {
+                    "missing": "Participação verbal excedente ao final removida localmente; restante ainda sujeito ao Diretor."
+                }, {"speech"})
+        key = (parts["action"], speech, parts["thought"])
 
         if issue:
             if not invalid_patch:

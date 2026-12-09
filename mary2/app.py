@@ -62,7 +62,9 @@ from chapters import (
     get_chapter as get_legacy_chapter,
 )
 from director import direct_scene
-from direct_semantic_director import validate_direct_semantic_turn
+from direct_semantic_director import (
+    validate_direct_semantic_turn, trim_authorial_speech_tail, previous_published_segment,
+)
 from generation_guard import validate_and_repair
 from emotional_contract import assessment_messages, normalize_assessment, conflict_snapshot, literal_evidence
 from scene_transition import new_transition_heading
@@ -3821,6 +3823,14 @@ if user_text:
                 and direct_state is not None
                 and direct_row
             ):
+                previous_segment = (
+                    previous_published_segment(
+                        st.session_state.turn_records,
+                        str(narrative_state.get("chapter_instance_id", "") or ""),
+                    )
+                    if direct_row.get("_authorial_choices") else ""
+                )
+
                 def _validate_candidate(parts, speech, **options):
                     return validate_direct_semantic_turn(
                         user_character=direct_user_character,
@@ -3829,6 +3839,7 @@ if user_text:
                         mary_text=speech, mary_thought=parts["thought"], mary_action=parts["action"],
                         user_text=dialogue_text, user_scene_direction=scene_direction,
                         line_dialogue=list(direct_state.get("line_dialogue", []) or []),
+                        previous_published=previous_segment,
                         **options,
                     )
 
@@ -3889,6 +3900,8 @@ if user_text:
                 raw_answer, direct_validation = validate_and_repair(
                     raw_answer, validate=_validate_candidate, correct=_correct_candidate,
                     audit=_audit_candidate, thought_disabled=thought_disabled,
+                    trim_speech=(lambda speech: trim_authorial_speech_tail(direct_row, speech))
+                    if direct_row.get("_authorial_choices") else None,
                 )
                 mary_intent, mary_speech_raw = _parse_direct_flexible_response(
                     raw_answer, script_mode, thought_disabled=thought_disabled,

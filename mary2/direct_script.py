@@ -1179,6 +1179,11 @@ def build_direct_writer_prompt(
             if authored_speakers else ""
         )
         + (
+            "Cada linha representa um segmento de uma conversa contínua. "
+            "Encerre o diálogo na última participação autoral.\n"
+            if row.get("_authorial_choices") and automatic_line and authored_speakers else ""
+        )
+        + (
             "SONS AUTORAIS INLINE — prioridade da FALA-GUIA: "
             + ", ".join(inline_sounds) + "\n"
             "Trechos delimitados por § são sons, não falas para copiar como instruções. "
