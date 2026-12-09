@@ -6,7 +6,7 @@ import time
 
 from openrouter_client import chat
 from direct_script import (
-    authored_dialogue_speakers, required_dialogue_speakers,
+    authored_dialogue_speakers, required_dialogue_speakers, authored_dialogue_moves,
     normalize_dialogue_name, is_automatic_direct_row,
 )
 
@@ -265,6 +265,55 @@ def _spoken_sequence(text: str) -> list[str]:
     return result
 
 
+def _spoken_moves(text: str) -> list[dict]:
+    """Retém cada fala e suas continuações, sem unir participações repetidas."""
+    word = r"[^\W\d_]+(?:[-’'][^\W\d_]+)*"
+    label = re.compile(rf"^[ \t]*(?:[—–-][ \t]*)?({word}(?:[ \t]+{word})*)[ \t]*:[ \t]*(.*)$")
+    channel = "fala"
+    moves = []
+    current = None
+    for original in _clean(text).splitlines():
+        line = original.replace("**", "").strip()
+        marker = re.match(r"^\[(FALA|AÇÃO|ACAO|PENSAMENTO)\][ \t]*", line, re.I)
+        if marker:
+            channel = marker.group(1).casefold()
+            line = line[marker.end():]
+            current = None
+        if channel != "fala":
+            continue
+        match = label.match(line)
+        if match and match.group(2).strip():
+            current = {"speaker": " ".join(match.group(1).split()), "text": line}
+            moves.append(current)
+        elif line and current is not None:
+            current["text"] += "\n" + line
+    return moves
+
+
+def _check_positional_moves(expected: list[dict], actual: list[dict], reports) -> tuple[list[dict], list[str]]:
+    """Confere identidade e evidência dentro do movimento correspondente."""
+    normalized, technical = [], []
+    if not isinstance(reports, list) or len(reports) != len(expected):
+        return [], ["Parecer de movimentos verbais ausente ou incompleto"]
+    for i, (guide, spoken, report) in enumerate(zip(expected, actual, reports)):
+        if not isinstance(report, dict) or report.get("id") != guide["id"] or not isinstance(report.get("cumprida"), bool):
+            technical.append(f"Parecer inválido para {guide['id']}")
+            continue
+        evidence = _clean(report.get("evidencia"))
+        # A literal citation must be in the corresponding actual block, not
+        # merely somewhere in the dialogue, thought, action or history.
+        valid = bool(evidence and _normalize_evidence_text(evidence) in _normalize_evidence_text(spoken["text"]))
+        fulfilled = report["cumprida"] and valid
+        reason = _clean(report.get("motivo"))
+        if report["cumprida"] and not valid:
+            reason = "Evidência não pertence à participação correspondente."
+        normalized.append({"requirement": f"{guide['id']} {guide['speaker']}: {guide['direction']}",
+                           "optional": False, "found": fulfilled, "source": "MARY" if valid else "",
+                           "claimed_source": "MARY", "evidence": evidence if valid else "",
+                           "invalid_guide_evidence": False, "reason": reason})
+    return normalized, technical
+
+
 def _spoken_by_character(text: str, character: str) -> bool:
     return normalize_dialogue_name(character) in [normalize_dialogue_name(name) for name in _spoken_sequence(text)]
 
@@ -331,6 +380,17 @@ def validate_direct_semantic_turn(
         required_secondary_speakers, mary_text,
         automatic=automatic_row, user_character=user_character,
     )
+    # Main-sheet authorial mode: position, not just relative speaker order.
+    positional = bool(row.get("_authorial_choices") and automatic_row and authored_speakers)
+    expected_moves = authored_dialogue_moves(speech_guide) if positional else []
+    actual_moves = _spoken_moves(mary_text) if positional else []
+    if positional:
+        dialogue_validation["ok"] = (
+            dialogue_validation["ok"] and
+            [normalize_dialogue_name(item["speaker"]) for item in actual_moves] ==
+            [normalize_dialogue_name(item["speaker"]) for item in expected_moves]
+        )
+        dialogue_validation["order_ok"] = dialogue_validation["ok"]
     dialogue_turns = [line.strip() for line in _clean(mary_text).splitlines()
                       if re.match(r"^\s*[—–-]\s+", line)]
     speaker_format_invalid = len(dialogue_turns) >= 2 and any(
@@ -344,6 +404,9 @@ def validate_direct_semantic_turn(
             issues.append("Participações ausentes: " + ", ".join(dialogue_validation["missing"]))
         elif not dialogue_validation["order_ok"]:
             issues.append("Sequência verbal autoral incorreta.")
+        if positional:
+            issues.append("Cada movimento deve ocupar sua posição, sem fundir, acrescentar ou deslocar participações. " +
+                          " | ".join(f"{item['id']} {item['speaker']}: {item['direction']}" for item in expected_moves))
         if dialogue_validation["forbidden_user_speech"]:
             issues.append("Fala não autorizada do personagem do usuário.")
         return {
@@ -362,7 +425,7 @@ def validate_direct_semantic_turn(
             old_actions = old_result.get("scene_completion", {}).get("authored_action_evaluations", [])
             if old_actions and all(item["fulfilled"] for item in old_actions):
                 reusable["acoes_autorais"] = old_json["acoes_autorais"]
-        if old_parts["speech"] == mary_text and old_result.get("objectives_fulfilled"):
+        if not positional and old_parts["speech"] == mary_text and old_result.get("objectives_fulfilled"):
             old_objectives = old_result.get("elements", [])
             if old_objectives and all(
                 item["optional"] or item["source"] in {"MARY", "USUÁRIO"}
@@ -443,6 +506,10 @@ def validate_direct_semantic_turn(
         + ("\n\nSEQUÊNCIA VERBAL AUTORAL: " + (" → ".join(required_secondary_speakers) or "(nenhuma fala delegada)")
            + "\nConfira cada ocorrência nominal em [FALA], na ordem indicada, inclusive repetições."
            if authored_speakers else "")
+        + ("\n\nMOVIMENTOS VERBAIS AUTORAIS E REALIZADOS, PAREADOS POR POSIÇÃO\n"
+           + "\n".join(f"{guide['id']} {guide['speaker']}: {guide['direction']}\nRealizado: {spoken['text']}"
+                       for guide, spoken in zip(expected_moves, actual_moves))
+           if positional else "")
         + ("\nMODO AUTOMÁTICO: o roteiro autoriza as falas nominais indicadas, inclusive do personagem habitualmente controlado pelo usuário; não as atribua ao usuário real."
            if automatic_row else "\nMODO MANUAL/BLOQUEADO: preserve o controle exclusivo do personagem do usuário: " + (user_character or "(identidade não informada)"))
         + "\n\nPENSAMENTO-GUIA ORIGINAL — REFERÊNCIA EMOCIONAL, NÃO FALA OBRIGATÓRIA\n"
@@ -501,6 +568,12 @@ def validate_direct_semantic_turn(
         + "D) FATOS E REVELAÇÃO: fontes autoritativas prevalecem sobre falas anteriores. Marque contradições objetivas e invenções materiais sobre acontecimentos passados já estabelecidos; omitir detalhes contextuais é legítimo. Não trate estilo como erro factual. NÃO PODE impede verbalização mesmo sob pergunta, mas Mary deve reagir sem revelar nem inventar. "
         + "E) NATURALIDADE: respeite ESTILO/ATITUDE e a direção autoral da linha, sem impor vocabulário literal, intensidade fixa ou metáforas genéricas. ACAO e FALA bastam; PENSAMENTO é opcional e nunca é requisito para aprovação. Observe gestos repetidos sem função (sorriso de canto, sustentar o olhar, ajeitar cabelos ou pernas), acúmulo de microgestos que não mudam a cena, descrição de clima/sensações que só repete o PENSAMENTO e explicações de intenções alheias sem evidência, além de perguntas que transformam toda interação amistosa em teste ou avaliação. Se a [AÇÃO] estiver sobrecarregada de ornamentação sem função, marque naturalidade.ok=false e indique a remoção SOMENTE dos excessos, preservando cada ação física obrigatória da DESCRIÇÃO-GUIA. Não reprove detalhes concretos relevantes nem cenas cujo roteiro exige descrição extensa. Quando a FALA-GUIA oferecer alternativas para abrir assunto, uma única pergunta situada basta; não aprove como natural uma bateria de perguntas de Mary e de personagens secundárias, a menos que essa sequência seja exigida pelo autor. Reprove quando o artificialismo for evidente, mas NÃO exija sempre silêncio, respostas curtas ou eliminação de sensualidade, humor e iniciativa. Compare com a conversa disponível, não apenas com uma frase isolada. "
         + "AÇÕES AUTORAIS: devolva acoes_autorais com UM ITEM PARA CADA ação listada, na mesma ordem. Para cada uma, repita o id acao_N da lista (sem inventar IDs), e indique cumprida e evidencia. O campo acao é descritivo e não identifica a obrigação. Para comprovar cada ação cumprida, cite trecho literal contínuo da saída ATUAL de Mary, preferindo [AÇÃO] mas aceitando narração de gesto já realizado em [FALA]; se apenas prometer ou descrever intenção futura, marque cumprida=false e evidencia vazia. Não use a DESCRIÇÃO-GUIA como prova, nem troque evidências entre ações. Quando não houver ações listadas, devolva []. "
+        + ("MOVIMENTOS VERBAIS: avalie a intenção de cada movimento na posição correspondente, "
+           "considerando apenas os acontecimentos que o precedem. Não exija palavras literais. "
+           "Em objetivos_guia devolva exatamente um item por movimento, na mesma ordem, "
+           "com id fala_N, cumprida (booleano), motivo e evidencia literal extraída apenas da fala pareada. "
+           "Não reutilize outra posição nem pensamento como evidência. Este formato substitui o formato genérico de objetivos_guia abaixo. "
+           if positional else "")
         + "EVIDÊNCIAS: em cena_atual.evidencia e objetivos_guia.evidencia use citações literais contínuas da saída ou conversa, nunca resumos/paráfrases. Para várias falas, copie os nomes, palavras e quebras de linha originais; não insira barras ( / ), reticências editoriais ou outros separadores entre falas. Se faltar citação literal mas a ação parecer realizada, descreva a dúvida em cena_atual.faltou sem fabricar prova. Não mude o fato ocorrido só para ajustar a evidência. Preserve os campos do JSON. "
         + "Retorne somente JSON com: "
         "{\"obrigacao_usuario\":{\"existe\":true,\"requisito\":\"\",\"atendida\":true,\"evidencia\":\"\"},"
@@ -608,6 +681,12 @@ def validate_direct_semantic_turn(
                 "evidence": evidence if valid else "",
                 "invalid_guide_evidence": False,
             }
+        )
+
+    positional_technical = []
+    if positional:
+        normalized_objectives, positional_technical = _check_positional_moves(
+            expected_moves, actual_moves, parsed.get("objetivos_guia")
         )
 
     obligation_raw = parsed.get("obrigacao_usuario", {})
@@ -847,7 +926,7 @@ def validate_direct_semantic_turn(
         and not missing_secondary_speakers
     )
 
-    technical = []
+    technical = list(positional_technical)
     if not parse_error:
         for field, flag in (
             ("cena_atual", "cumprida"), ("coerencia_conversacional", "ok"),
@@ -861,7 +940,7 @@ def validate_direct_semantic_turn(
                 technical.append(f"Campo obrigatório inválido: {field}.{flag}")
         if speech_guide and not interpret_mode and not isinstance(parsed.get("objetivos_guia"), list):
             technical.append("Campo obrigatório inválido: objetivos_guia")
-        if any(
+        if not positional and any(
             isinstance(item, dict) and item.get("alcancado") and not _guide_objective_is_optional(
                 _clean(item.get("objetivo")), speech_guide
             ) and not _evidence_source(_clean(item.get("evidencia")), conversation_entries)
@@ -931,7 +1010,7 @@ def validate_direct_semantic_turn(
         missing_parts.append("Ato obrigatório da FALA-GUIA sem evidência validada")
     for item in normalized_objectives:
         if not item["optional"] and not item["found"] and item["requirement"]:
-            missing_parts.append(item["requirement"])
+            missing_parts.append(item["requirement"] + (": " + item["reason"] if item.get("reason") else ""))
 
     return {
         "fulfilled": fulfilled and not technical,

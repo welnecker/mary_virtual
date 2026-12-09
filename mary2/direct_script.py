@@ -16,14 +16,21 @@ def normalize_dialogue_name(name: str) -> str:
     return " ".join(str(name or "").split()).casefold()
 
 
-def authored_dialogue_speakers(speech_guide: str) -> list[str]:
-    """Reconhece exclusivamente Interpretar Nome:, preservando ordem e repetições."""
+def authored_dialogue_moves(speech_guide: str) -> list[dict]:
+    """Uma chamada autoral corresponde a um movimento verbal independente."""
     guide = re.sub(r"<br\s*/?>", "\n", str(speech_guide or ""), flags=re.I)
-    # Letras Unicode, nomes compostos, hífens e apóstrofos.
     word = r"[^\W\d_]+(?:[-’'][^\W\d_]+)*"
     pattern = rf"^[ \t]*Interpretar[ \t]+({word}(?:[ \t]+{word})*)[ \t]*:"
-    return [" ".join(match.group(1).split())
-            for match in re.finditer(pattern, guide, flags=re.I | re.M)]
+    matches = list(re.finditer(pattern, guide, flags=re.I | re.M))
+    return [
+        {"id": f"fala_{i + 1}", "speaker": " ".join(match.group(1).split()),
+         "direction": guide[match.end():matches[i + 1].start() if i + 1 < len(matches) else len(guide)].strip()}
+        for i, match in enumerate(matches)
+    ]
+
+
+def authored_dialogue_speakers(speech_guide: str) -> list[str]:
+    return [move["speaker"] for move in authored_dialogue_moves(speech_guide)]
 
 
 def required_dialogue_speakers(speech_guide: str, *, automatic: bool,
@@ -1166,10 +1173,9 @@ def build_direct_writer_prompt(
            if not automatic_line and user_character else "")
         + (
             "SEQUÊNCIA VERBAL AUTORAL: " + (" → ".join(required_speakers) or "(nenhuma fala delegada)") + "\n"
-            "Emita cada participação indicada em [FALA], identificada por Nome: e na ordem acima, "
-            "inclusive quando o mesmo nome aparecer novamente. "
-            "Não omita participações nem confunda menção nominal com fala. "
-            "[AÇÃO] e [PENSAMENTO] não são falas.\n"
+            "Interprete cada chamada Interpretar Nome: como um movimento verbal independente do personagem, "
+            "seguindo a ordem autoral. Desenvolva cada participação naturalmente, considerando os acontecimentos "
+            "e as falas que a precedem. Identifique cada movimento em [FALA] com Nome:, inclusive nomes repetidos.\n"
             if authored_speakers else ""
         )
         + (

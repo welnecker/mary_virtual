@@ -1,0 +1,52 @@
+"""Regression for authorial movements; no network or LLM calls."""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from direct_script import authored_dialogue_moves
+from direct_semantic_director import _spoken_moves, _check_positional_moves
+
+GUIDE = """Interpretar Coroa: Tudo bem.
+Interpretar Mary: interprete alívio com a fala do coroa
+Interpretar Mary: Que fotos lindas.
+Interpretar Silvia: Pare de bisbilhotar.
+Interpretar Mary: interprete a resposta para Silvia
+Interpretar Coroa: Gostei da curiosidade."""
+GOOD = """Coroa: Tudo bem.
+Mary: Ufa, ainda bem!
+Mary: Que fotos lindas.
+Silvia: Pare de bisbilhotar.
+Mary: Só estou elogiando.
+Coroa: Gostei da curiosidade."""
+
+def reports(actual):
+    return [{"id": f"fala_{i+1}", "cumprida": True, "evidencia": item["text"]}
+            for i, item in enumerate(actual)]
+
+def test_independent_moves():
+    guide, actual = authored_dialogue_moves(GUIDE), _spoken_moves(GOOD)
+    assert len(guide) == len(actual) == 6
+    assert guide[1]["direction"] == "interprete alívio com a fala do coroa"
+    assert guide[1]["speaker"] == guide[2]["speaker"] == "Mary"
+    normalized, technical = _check_positional_moves(guide, actual, reports(actual))
+    assert not technical and all(item["found"] for item in normalized)
+
+def test_evidence_cannot_be_reused_from_another_position():
+    guide, actual = authored_dialogue_moves(GUIDE), _spoken_moves(GOOD)
+    result = reports(actual)
+    result[1]["evidencia"] = actual[2]["text"]
+    result[4]["evidencia"] = actual[1]["text"]
+    normalized, technical = _check_positional_moves(guide, actual, result)
+    assert not technical
+    assert not normalized[1]["found"] and not normalized[4]["found"]
+
+def test_missing_or_wrong_id_is_technical():
+    guide, actual = authored_dialogue_moves(GUIDE), _spoken_moves(GOOD)
+    result = reports(actual)
+    assert _check_positional_moves(guide, actual, result[:-1])[1]
+    result[1]["id"] = "fala_3"
+    assert _check_positional_moves(guide, actual, result)[1]
+
+def test_multiline_and_same_speaker():
+    actual = _spoken_moves("[FALA] Mary: Ufa!\nAinda bem.\nMary: Que fotos lindas.\n[PENSAMENTO] não é fala")
+    assert len(actual) == 2
+    assert actual[0]["text"] == "Mary: Ufa!\nAinda bem."
