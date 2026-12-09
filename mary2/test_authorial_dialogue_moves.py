@@ -107,3 +107,34 @@ def test_last_published_segment_is_scoped_to_chapter():
     assert previous_published_segment(records, "b") == "Ação: Mary acena.\nFalas:\nMary: última"
     assert previous_published_segment(records, "missing") == ""
     assert previous_published_segment(records, "") == ""
+
+
+from direct_semantic_director import _temporal_contract_example, _check_temporal_report
+
+def test_temporal_anticipation_rejects_both_channels_even_with_correct_names():
+    thought = "Fotógrafo de desfiles de moda... isso é ouro."
+    speech = "Mary: Ah, então eu tinha razão! Fotógrafo de moda.\nCoroa: Sou fotógrafo de desfiles de moda."
+    report = {
+        "thought": {"ok": False, "problema": "Profissão revelada só na fala_2.", "trecho": thought},
+        "speech": {"ok": False, "problema": "Mary sabe a profissão antes da fala_2.", "trecho": "Fotógrafo de moda."},
+    }
+    normalized, technical = _check_temporal_report(True, report, thought, speech)
+    assert not technical
+    assert {channel for channel, item in normalized.items() if not item["ok"]} == {"thought", "speech"}
+
+def test_temporal_report_allows_suspicion_and_known_context():
+    thought = "Será que ele é fotógrafo?"
+    speech = "Mary: Você trabalha com fotografia?\nCoroa: Sim."
+    report = json.loads("{" + _temporal_contract_example(True).rstrip(",") + "}")["causalidade_temporal"]
+    normalized, technical = _check_temporal_report(True, report, thought, speech)
+    assert not technical and all(item["ok"] for item in normalized.values())
+
+def test_temporal_contract_requires_report_and_literal_channel_evidence():
+    report = {"thought": {"ok": False, "problema": "Antecipação", "trecho": "trecho ausente"},
+              "speech": {"ok": True}}
+    _, technical = _check_temporal_report(True, report, "Pensamento real.", "Mary: Olá.")
+    assert technical
+    _, technical = _check_temporal_report(True, {}, "Pensamento real.", "Mary: Olá.")
+    assert len(technical) == 2
+    assert _check_temporal_report(False, {}, "Pensamento real.", "Mary: Olá.") == ({}, [])
+    assert _temporal_contract_example(False) == ""

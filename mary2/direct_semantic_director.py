@@ -335,6 +335,37 @@ def previous_published_segment(records: list[dict], chapter_instance_id: str) ->
     return ""
 
 
+def _temporal_contract_example(positional: bool) -> str:
+    if not positional:
+        return ""
+    return '"causalidade_temporal":' + json.dumps({
+        "thought": {"ok": True, "problema": "", "trecho": ""},
+        "speech": {"ok": True, "problema": "", "trecho": ""},
+    }, ensure_ascii=False, separators=(",", ":")) + ","
+
+
+def _check_temporal_report(positional: bool, report, thought: str, speech: str) -> tuple[dict, list[str]]:
+    """Parecer independente sobre antecipação; nunca transforma emoção em causalidade."""
+    if not positional:
+        return {}, []
+    result, technical = {}, []
+    for channel, content in (("thought", thought), ("speech", speech)):
+        if not _clean(content):
+            result[channel] = {"ok": True, "issue": "", "excerpt": ""}
+            continue
+        item = report.get(channel) if isinstance(report, dict) else None
+        if not isinstance(item, dict) or not isinstance(item.get("ok"), bool):
+            technical.append(f"Campo obrigatório inválido: causalidade_temporal.{channel}.ok")
+            result[channel] = {"ok": False, "issue": "Parecer temporal ausente.", "excerpt": ""}
+            continue
+        issue, excerpt = _clean(item.get("problema")), _clean(item.get("trecho"))
+        if not item["ok"] and (not issue or not excerpt or
+                _normalize_evidence_text(excerpt) not in _normalize_evidence_text(content)):
+            technical.append(f"Evidência de antecipação inválida: causalidade_temporal.{channel}")
+        result[channel] = {"ok": item["ok"], "issue": issue, "excerpt": excerpt}
+    return result, technical
+
+
 def _objective_contract_example(positional: bool, expected_moves: list[dict]) -> str:
     """A single objective schema matching the active validator."""
     if positional:
@@ -628,6 +659,19 @@ def validate_direct_semantic_turn(
            "Não confunda fim da linha com solução da pergunta: o próximo turno pode trazer a resposta. "
            "Pensamento pode cumprir finalidade introspectiva. " if automatic_row else "")
         + "B) CENA: a DESCRIÇÃO-GUIA determina ações e acontecimentos da linha ativa; a MEMÓRIA INSTANTÂNEA-LOCAL contextualiza e não cria tarefas. Ações afirmativas de Mary são missões mesmo sem 'deve'. Confirme CADA ação autoral aplicável na resposta; ações facultativas ou condicionadas não devem bloquear. Não exija movimentos de outros personagens como ações de Mary. Se a ação já foi efetivamente realizada, não a reencene. Para comprovação física, prefira um trecho LITERAL CONTÍNUO de [AÇÃO]. Se a ação concreta já foi efetivamente narrada na resposta atual [FALA], aceite essa evidência literal também, sem exigir a repetição do gesto em [AÇÃO]. Uma promessa, pedido, intenção, condicional ou ação do interlocutor nunca comprova que Mary executou a ação. Cite apenas a saída ATUAL de Mary, nunca memória, guia nem histórico. Se houver apenas pensamento ou intenção de fazer, a ação ainda não ocorreu. Não obrigue personagens secundários a falar por rotina, exceto participações nominais autoradas. Nunca use a memória ou a FALA-GUIA como prova de execução. "
+        + (
+            "CAUSALIDADE TEMPORAL — critério independente: diferencie fatos já disponíveis no contexto "
+            "inicial (descrição inicial-cena, memórias e acontecimentos publicados) de informações novas "
+            "que a FALA-GUIA só apresenta em uma participação posterior. O pensamento inicial não conhece "
+            "essa revelação; cada fala só pode reagir ao que já aconteceu ou ao conhecimento prévio "
+            "do personagem. Perguntas, suspeitas e hipóteses plausíveis são permitidas. "
+            "Verifique separadamente thought (pensamento inicial) e speech (cada fala na ordem). "
+            "Em causalidade_temporal, marque ok=false para cada canal que antecipa uma revelação, "
+            "cite o trecho literal desse canal e explique qual informação só se torna conhecida "
+            "em qual participação posterior. Não confunda antecipação factual com incompatibilidade emocional "
+            "nem penalize a revelação na própria fala que a introduz. "
+            if positional else ""
+        )
         + "B1) PENSAMENTO: compare [PENSAMENTO], quando existir, com o PENSAMENTO-GUIA ORIGINAL. Avalie a fidelidade à motivação, emoção, atitude e perspectiva autorais, sem exigir palavras literais ou repetição de frases. Não exija [PENSAMENTO] quando ele estiver ausente, mesmo que exista PENSAMENTO-GUIA. Não transforme orientação emocional em gesto ou fala obrigatória. Se o pensamento abre a resposta, julgue-o no INSTANTE INICIAL da linha, antes das novas falas e ações dessa própria resposta. Não aceite como lembrança de fato consumado o que Silvia só dirá depois, nem conclusão de decisão ainda não tomada. Mary pode imaginar, desejar ou planejar possibilidades sem tratá-las como fatos já ocorridos. Só marque pensamento_autoral.ok=false quando houver CONTRADIÇÃO SEMÂNTICA MATERIAL, inclusive antecipação factual intraturno; mera nuance, espontaneidade ou intensidade compatível não é contradição. Em caso de conflito, descreva o trecho real e sugira reparar apenas o pensamento, preservando os acontecimentos. Se não houver pensamento ou guia, devolva pensamento_autoral.ok=true e avaliado=false. "
         + "C) CONTINUIDADE: Mary deve responder ao sentido da entrada atual, preservando interlocutor, autoria de ações, sujeito, destinatário e posição física. Memória instantânea define a cena atual; memória contextual fornece fatos pertinentes, sem criar missões nem tornar eventos passados ou futuros presentes. Corrija interpretações semânticas incompatíveis com fatos explícitos. "
         + "C1) PARTICIPANTES E EVIDÊNCIA: identifique separadamente quem fala, para quem, quem é citado e quem pratica/recebe cada ação. O usuário pode trocar de personagem entre turnos. Se a resposta de Mary declarar uma ação física de terceiros, exija suporte na fala literal, na encenação ou nos fatos confirmados; uma hipótese do módulo de compreensão ou uma fala equivocada anterior de Mary NÃO comprovam a ação. Se Mary for questionada sobre uma interpretação anterior sem base, aceite esclarecimento ou correção, nunca novos detalhes inventados para defendê-la. Marque coerencia_conversacional.ok=false quando houver transferência de agente/alvo ou acontecimento concreto não sustentado. Não reprove brincadeiras claramente figuradas nem exija certeza impossível em falas genuinamente ambíguas. "
@@ -649,6 +693,7 @@ def validate_direct_semantic_turn(
         "\"cena_atual\":{\"cumprida\":true,\"acao_fisica_obrigatoria\":false,\"acontecimento\":\"\",\"evidencia\":\"\",\"faltou\":\"\"},"
         "\"acoes_autorais\":[{\"id\":\"acao_1\",\"acao\":\"\",\"cumprida\":true,\"evidencia\":\"\"}],"
         + _objective_contract_example(positional, expected_moves)
+        + _temporal_contract_example(positional)
         + "\"contradicao_dura\":{\"existe\":false,\"fato_autoritativo\":\"\",\"trecho_mary\":\"\",\"correcao\":\"\"},"
         "\"violacao_revelacao\":{\"existe\":false,\"conteudo_reservado\":\"\",\"trecho_mary\":\"\",\"correcao\":\"\"},"
         "\"cumpriu\":true,\"faltou\":\"\",\"motivo\":\"\"}."
@@ -696,8 +741,10 @@ def validate_direct_semantic_turn(
                         "A FALA-GUIA define direção, não uma lista de perguntas obrigatórias. Distinga exigências explícitas de opções, oportunidades contextuais e limites de estilo. Respeite cada participação nominal obrigatória na sequência autoral; as demais são contextuais. "
                     )
                     + "Não exija repetição literal da fala-guia nem do pensamento-guia. "
-                    "Pensamento é opcional; se produzido, confira apenas contradição emocional material. "
-                    "Nunca invente evidência."
+                    "Pensamento é opcional; se produzido, confira contradição emocional material. "
+                    + ("Avalie também causalidade temporal do pensamento e das falas, independentemente "
+                       "da adequação emocional e nominal. " if positional else "")
+                    + "Nunca invente evidência."
                 ),
             },
             {"role": "user", "content": payload},
@@ -966,6 +1013,10 @@ def validate_direct_semantic_turn(
     scene_completion["missing_secondary_speakers"] = missing_secondary_speakers
     scene_completion["dialogue_sequence"] = dialogue_validation
 
+    temporal_report, temporal_technical = _check_temporal_report(
+        positional, parsed.get("causalidade_temporal"), mary_thought, mary_text
+    )
+    temporal_ok = all(item["ok"] for item in temporal_report.values())
     required_objectives = [item for item in normalized_objectives if not item["optional"]]
     all_objectives = (
         True
@@ -987,6 +1038,7 @@ def validate_direct_semantic_turn(
         and not hard_contradiction["exists"]
         and not revelation_violation["exists"]
         and conversation_consistency["ok"]
+        and temporal_ok
         and naturalness["ok"]
         and normalized_obligation["satisfied"]
         and all_objectives
@@ -994,7 +1046,7 @@ def validate_direct_semantic_turn(
         and not missing_secondary_speakers
     )
 
-    technical = list(positional_technical)
+    technical = list(positional_technical) + temporal_technical
     if not parse_error:
         for field, flag in (
             ("cena_atual", "cumprida"), ("coerencia_conversacional", "ok"),
@@ -1029,7 +1081,7 @@ def validate_direct_semantic_turn(
             if evidence and not evidence_grounded:
                 technical.append("Citação de execução física ausente da atuação atual")
 
-    failed = set()
+    failed = {channel for channel, item in temporal_report.items() if not item["ok"]}
     if not all_objectives or not normalized_obligation["satisfied"]:
         failed.add("speech")
     if not scene_completion["fulfilled"]:
@@ -1070,6 +1122,10 @@ def validate_direct_semantic_turn(
         ) if rejected
     ]
     missing_parts = [part for part in missing_parts if part]
+    missing_parts.extend(
+        f"Antecipação temporal em {channel}: {item['issue']} Trecho: {item['excerpt']}"
+        for channel, item in temporal_report.items() if not item["ok"]
+    )
     if not scene_completion["fulfilled"]:
         missing_parts.append(scene_completion["missing"] or "acontecimento central da linha ainda nao ocorreu")
     if obligation_exists and not normalized_obligation["satisfied"]:
@@ -1094,6 +1150,7 @@ def validate_direct_semantic_turn(
         "conversation_consistency": conversation_consistency,
         "naturalness": naturalness,
         "thought_alignment": thought_alignment,
+        "temporal_causality": temporal_report,
         "scene_completion": scene_completion,
         "model": model,
         "duration_ms": duration_ms,

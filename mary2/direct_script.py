@@ -1180,7 +1180,12 @@ def build_direct_writer_prompt(
         )
         + (
             "Cada linha representa um segmento de uma conversa contínua. "
-            "Encerre o diálogo na última participação autoral.\n"
+            "Encerre o diálogo na última participação autoral. "
+            "O contexto inicial e os acontecimentos anteriores fornecem o conhecimento já disponível. "
+            "A FALA-GUIA é uma sequência de acontecimentos, não uma memória: cada personagem só pode reagir "
+            "a uma informação nova depois da participação que a revela. Antes disso, pode suspeitar, "
+            "perguntar ou formular hipóteses, mas não tratar essa informação como conhecida. "
+            "O PENSAMENTO inicial obedece à mesma ordem.\n"
             if row.get("_authorial_choices") and automatic_line and authored_speakers else ""
         )
         + (
