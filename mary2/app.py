@@ -71,6 +71,7 @@ from conversation_state import analyze_mary_move, normalize_conversation_state
 from input_router import parse_user_input
 from direct_script import (
     advance_emitted_automatic_line,
+    conflict_button_labels,
     build_direct_chapter,
     build_direct_writer_prompt,
     current_direct_row,
@@ -1819,6 +1820,7 @@ with st.sidebar:
         and st.session_state.run_id
         and st.session_state.turn_records
         and not st.session_state.persistence_error
+        and not bool(st.session_state.story_state.get("narrative", {}).get("direct_script", {}).get("conflict_mode"))
     ):
         with st.expander("Corrigir interações"):
             rewindable = [
@@ -2357,6 +2359,10 @@ navigation_script_mode = str(
 ).strip().lower()
 
 if navigation_script_mode == "direct_sheet" and bool(
+    st.session_state.story_state.get("narrative", {}).get("direct_script", {}).get("conflict_ended")
+):
+    st.success("Fim do roteiro — desfecho de conflito. Reinicie o capítulo para experimentar outro caminho.")
+elif navigation_script_mode == "direct_sheet" and bool(
     st.session_state.story_state.get("narrative", {}).get("direct_emotional_ending_blocked", False)
 ):
     st.divider()
@@ -2563,12 +2569,23 @@ elif automatic_emitted or (telegram_ready and telegram_state == "approved"):
     # Retorno ao roteiro mãe sem gerar uma intervenção fictícia do usuário.
     user_text = None
     telegram_approved = bool(telegram_ready and telegram_state == "approved")
-    if telegram_approved or st.button(
-        "Prosseguir",
-        key=f"auto_advance_{_chapter_id()}_{direct_ui_row.get('order', 0)}",
-        use_container_width=True,
-        type="primary",
-    ):
+    labels = conflict_button_labels(direct_ui_row) if ui_state.get("authorial_choices") else None
+    selected_route = ""
+    if labels:
+        left, right = st.columns(2)
+        if left.button(labels[0], key=f"main_choice_{telegram_trigger_id or _chapter_id()}_{direct_ui_row.get('order')}", use_container_width=True, type="primary"):
+            selected_route = "main"
+        if right.button(labels[1], key=f"conflict_choice_{telegram_trigger_id or _chapter_id()}_{direct_ui_row.get('order')}", use_container_width=True):
+            selected_route = "conflict"
+        advance_clicked = bool(selected_route)
+    else:
+        advance_clicked = telegram_approved or st.button(
+            "Prosseguir",
+            key=f"auto_advance_{_chapter_id()}_{direct_ui_row.get('order', 0)}",
+            use_container_width=True,
+            type="primary",
+        )
+    if advance_clicked:
         state_before_advance = deepcopy(st.session_state.story_state)
         try:
             navigation_rows = _direct_script_rows(
@@ -2577,7 +2594,7 @@ elif automatic_emitted or (telegram_ready and telegram_state == "approved"):
                 force_refresh=True,
             )
             if automatic_emitted:
-                advanced = advance_emitted_automatic_line(ui_state, navigation_rows)
+                advanced = advance_emitted_automatic_line(ui_state, navigation_rows, choice=selected_route, expected_labels=labels)
             elif telegram_awaiting_emitted and telegram_approved:
                 # O sub-roteiro concluído satisfaz a espera da linha mãe
                 # interativa OU bloqueada, sem um turno falso no Streamlit.
@@ -2591,7 +2608,7 @@ elif automatic_emitted or (telegram_ready and telegram_state == "approved"):
             if advanced:
                 narrative_advance = st.session_state.story_state.setdefault("narrative", {})
                 if direct_script_ready_for_choice(ui_state):
-                    narrative_advance["choice_ready"] = True
+                    narrative_advance["choice_ready"] = not bool(ui_state.get("conflict_ended"))
                 if persistence and st.session_state.run_id:
                     update_run_snapshot(
                         service_account_info=persistence["service_account_info"],
@@ -2626,7 +2643,7 @@ elif mary_first_turn:
             )
         else:
             user_text = "Prosseguir"
-        st.caption("Mary conduz esta linha automaticamente. Depois, Prosseguir avançará o roteiro.")
+        st.caption("A cena é conduzida pelo roteiro. Depois da resposta, os botões autorais estarão disponíveis.")
     else:
         user_text = (
             "Prosseguir"
@@ -2639,6 +2656,9 @@ elif mary_first_turn:
             else None
         )
         st.caption("Mary inicia esta passagem. Depois da fala dela, o campo do personagem será liberado.")
+elif navigation_script_mode == "direct_sheet":
+    # Main-sheet routes never open a free-text input, including at the end.
+    user_text = None
 else:
     if user_role == "JANIO":
         placeholder = "Fale ou dirija a cena como Janio..."
@@ -3243,7 +3263,7 @@ if user_text:
                 )
             assessment = {}
             # Proteções universais também valem sem critério circunstancial.
-            has_emotional_policy = True
+            has_emotional_policy = not bool(direct_state and direct_state.get("authorial_choices"))
             if has_emotional_policy and dialogue_text.strip() and not (automatic_direct_turn or blocked_direct_turn):
                 try:
                     assessment_raw = chat(

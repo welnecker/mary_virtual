@@ -57,6 +57,7 @@ DIRECT_HEADERS = {
     "interação": "interaction_mode",
     "interacao": "interaction_mode",
     "prosseguir": "interaction_mode",
+    "conflito": "conflict_choice",
     "revelacao": "revelation_policy",
     "revelação": "revelation_policy",
     "estilo / atitude": "style",
@@ -97,6 +98,23 @@ DIRECT_HEADERS = {
 
 def _clean(value: Any) -> str:
     return str(value or "").strip()
+
+
+def conflict_button_labels(row: dict | None) -> tuple[str, str] | None:
+    """One sheet cell: conflito[: positive | negative]. No model call."""
+    value = _clean((row or {}).get("conflict_choice"))
+    if not value:
+        return None
+    if value.casefold() == "conflito":
+        return ("Aceitar", "Recusar")
+    match = re.fullmatch(r"conflito\s*:\s*([^|]+)\|\s*([^|]+)", value, flags=re.I)
+    if not match or not all(part.strip() for part in match.groups()):
+        raise ValueError("CONFLITO inválido: use conflito: opção positiva | opção negativa.")
+    return tuple(part.strip() for part in match.groups())
+
+
+def is_conflict_row(row: dict | None) -> bool:
+    return bool((row or {}).get("_conflict_row"))
 
 
 def hurt_loop_max_interactions(loop_row: dict | None) -> int:
@@ -386,7 +404,7 @@ def load_direct_script_catalog(
         script_id = _clean(
             source_row[roteiro_index] if roteiro_index < len(source_row) else ""
         )
-        if not script_id:
+        if not script_id or script_id.casefold() == "conflito":
             continue
         parsed = parse_direct_script_id(script_id)
         if not parsed["valid"]:
@@ -515,8 +533,12 @@ def load_direct_script_rows(
 
     rows: list[dict] = []
     emotional_loop_row: dict = {}
+    # Only the main sheet opts into the new button-driven engine.
+    authorial_choices = (_clean(worksheet_name).casefold() == "minha_sugestao" and "conflito" in headers)
+    conflict_owner = False
     for source_row in values[header_index + 1 :]:
         if not any(_clean(cell) for cell in source_row):
+            conflict_owner = False
             continue
 
         record: dict[str, Any] = {}
@@ -527,9 +549,22 @@ def load_direct_script_rows(
                     source_row[index] if index < len(source_row) else ""
                 )
 
-        if _clean(record.get("script_name")).casefold() != _clean(script_name).casefold():
-            continue
+        source_script = _clean(record.get("script_name")).casefold()
+        target_script = _clean(script_name).casefold()
+        branch_row = authorial_choices and source_script == "conflito"
+        if branch_row:
+            if not conflict_owner:
+                continue
+            record["_conflict_row"] = True
+        else:
+            conflict_owner = False
+            if source_script != target_script:
+                continue
+            if authorial_choices and _clean(record.get("order")).casefold() != "loop":
+                conflict_owner = bool(conflict_button_labels(record))
         if _clean(record.get("order")).casefold() == "loop":
+            if authorial_choices:
+                continue
             if _clean(record.get("speech_guide")):
                 record["order"] = 0
                 record["line_id"] = "loop_orgulho_ferido"
@@ -543,9 +578,25 @@ def load_direct_script_rows(
             continue
 
         record["line_id"] = f"linha_{record['order']:02d}"
+        if authorial_choices:
+            record["_authorial_choices"] = True
+            record["interaction_mode"] = "automatico"
+            record["hurt_style"] = ""
+            record["negative_prompt"] = ""
+            record["user_suggestion"] = ""
+            # The parent script owns images, memory and the chapter identity.
+            record["script_name"] = _clean(script_name)
+            if branch_row and conflict_button_labels(record):
+                raise ValueError("Uma linha de conflito não pode abrir outra escolha.")
         rows.append(record)
 
-    rows.sort(key=lambda item: int(item.get("order", 0) or 0))
+    if not authorial_choices:
+        rows.sort(key=lambda item: int(item.get("order", 0) or 0))
+    else:
+        # Conflict blocks are defined by sheet adjacency, not by global sorting.
+        for idx, item in enumerate(rows):
+            if conflict_button_labels(item) and (idx + 1 >= len(rows) or not is_conflict_row(rows[idx + 1])):
+                raise ValueError(f"Linha {item['order']}: CONFLITO sem bloco consecutivo na segunda coluna.")
 
     # Memórias marcadas como GLOBAL são autoradas uma única vez na planilha,
     # mas precisam acompanhar todas as linhas entregues ao Redator.
@@ -593,6 +644,22 @@ def ensure_direct_state(narrative: dict, rows: list[dict]) -> dict:
             "completed": not bool(rows),
         }
         narrative["direct_script"] = state
+
+    if rows and rows[0].get("_authorial_choices"):
+        state["authorial_choices"] = True
+        state.setdefault("conflict_mode", False)
+        state.setdefault("conflict_ended", False)
+        state.setdefault("authorial_decisions", [])
+        # Remove legacy emotional flags from the active main-sheet runtime.
+        for key in ("direct_hurt_loop", "direct_emotion", "direct_emotional_ending_blocked"):
+            narrative.pop(key, None)
+        if state.get("awaiting_reply_order"):
+            state["automatic_emitted_order"] = int(state["awaiting_reply_order"])
+            state["awaiting_reply_order"] = 0
+        if state.get("conflict_ended"):
+            state.update(index=len(rows), current_order=0, completed=True,
+                         automatic_emitted_order=0, awaiting_reply_order=0)
+            return state
 
     if not isinstance(state.get("completed_orders"), list):
         state["completed_orders"] = []
@@ -691,7 +758,17 @@ def current_direct_row(rows: list[dict], state: dict) -> dict:
     if not rows or bool(state.get("completed", False)):
         return {}
     index = max(0, min(int(state.get("index", 0) or 0), len(rows) - 1))
-    return dict(rows[index])
+    row = dict(rows[index])
+    if state.get("authorial_choices"):
+        if is_conflict_row(row) != bool(state.get("conflict_mode")):
+            raise RuntimeError("Cursor incompatível com a rota escolhida. Reinicie o capítulo.")
+        decisions = state.get("authorial_decisions") or []
+        if decisions and int(decisions[-1].get("target_order") or 0) == int(row.get("order") or 0):
+            label = _clean(decisions[-1].get("label"))
+            row["initial_description"] = (_clean(row.get("initial_description")) +
+                "\nDecisão narrativa já tomada pelo jogador: " + label +
+                ". É contexto confirmado, não fala literal do usuário nem nova escolha.").strip()
+    return row
 
 
 def mark_direct_line_emitted(
@@ -738,7 +815,7 @@ def mark_direct_line_emitted(
 
 
 def advance_emitted_automatic_line(
-    state: dict, rows: list[dict]
+    state: dict, rows: list[dict], *, choice: str = "", expected_labels: tuple[str, str] | None = None
 ) -> bool:
     """Prosseguir depois da resposta automática só move o cursor; não gera turno."""
     order = int(state.get("automatic_emitted_order", 0) or 0)
@@ -754,6 +831,8 @@ def advance_emitted_automatic_line(
         raise RuntimeError(
             f"Linha automática {order} não encontrada na versão atual do roteiro."
         )
+    if state.get("authorial_choices") or rows[index].get("_authorial_choices"):
+        return _advance_authorial_choice(state, rows, index, choice, expected_labels)
     completed = {
         int(value) for value in (state.get("completed_orders", []) or [])
         if str(value).strip()
@@ -774,6 +853,56 @@ def advance_emitted_automatic_line(
         int(rows[state["index"]].get("order", 0) or 0)
         if not state["completed"] else 0
     )
+    return True
+
+
+def _advance_authorial_choice(state: dict, rows: list[dict], index: int,
+                              choice: str, expected_labels: tuple[str, str] | None) -> bool:
+    row = rows[index]
+    order = int(row["order"])
+    labels = conflict_button_labels(row)
+    active = bool(state.get("conflict_mode"))
+    if is_conflict_row(row) != active:
+        raise RuntimeError("Linha incompatível com a rota escolhida.")
+    if sum(int(item["order"]) == order for item in rows) != 1:
+        raise ValueError(f"ORDEM duplicada: {order}. Corrija a planilha antes de avançar.")
+    if labels != expected_labels:
+        raise ValueError("As opções da linha mudaram. Atualize a página e escolha novamente.")
+    if labels and choice not in {"main", "conflict"}:
+        raise ValueError("Selecione um dos dois botões autorais.")
+    if not labels and choice:
+        raise ValueError("Esta linha não possui escolha.")
+    target = index + 1
+    enter_conflict = bool(labels and choice == "conflict")
+    if labels and (target >= len(rows) or not is_conflict_row(rows[target])):
+        raise ValueError("Bloco de conflito ausente após a escolha.")
+    if labels and choice == "main":
+        while target < len(rows) and is_conflict_row(rows[target]):
+            target += 1
+    next_active = active or enter_conflict
+    terminal = next_active and (target >= len(rows) or not is_conflict_row(rows[target]))
+    if not next_active and target < len(rows) and is_conflict_row(rows[target]):
+        raise ValueError("Bloco de conflito sem escolha imediatamente anterior.")
+    if terminal:
+        target = len(rows)
+    target_order = int(rows[target]["order"]) if target < len(rows) else 0
+    if target_order and (target_order <= order or
+                         sum(int(item["order"]) == target_order for item in rows) != 1):
+        raise ValueError(f"ORDEM inválida ou duplicada: {target_order}. Corrija a planilha.")
+    if target_order in (state.get("completed_orders") or []):
+        raise RuntimeError("A progressão não pode voltar a uma linha concluída.")
+    completed = set(state.get("completed_orders") or [])
+    completed.add(order)
+    if labels:
+        state.setdefault("authorial_decisions", []).append({
+            "order": order, "route": choice,
+            "label": labels[0 if choice == "main" else 1],
+            "target_order": target_order,
+        })
+    state.update(authorial_choices=True, conflict_mode=next_active,
+                 conflict_ended=terminal, completed_orders=sorted(completed),
+                 automatic_emitted_order=0, awaiting_reply_order=0, line_dialogue=[],
+                 index=target, current_order=target_order, completed=target >= len(rows))
     return True
 
 
