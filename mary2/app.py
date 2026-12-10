@@ -78,7 +78,6 @@ from direct_script import (
     build_direct_writer_prompt,
     build_direct_correction_messages,
     authorial_facts_enabled,
-    authorial_prompt_history,
     current_direct_row,
     direct_chapter_id,
     direct_script_id_from_chapter_id,
@@ -3572,18 +3571,24 @@ if user_text:
             if not direct_user_character and selected_role.upper() == "PERSONAGEM_DA_CENA":
                 direct_user_character = "Personagem da cena"
 
-            # Pilot uses the actual last published action/dialogue, not just speech
-            # cached in session messages. Keep full history for all other rows.
+            # The active cursor identifies the published orders of the chosen route.
+            # Never fall back to an unfiltered exchange when authorial facts are active.
             direct_prompt_history = messages_before_turn
             facts_pilot = authorial_facts_enabled(direct_row)
+            last_segment = ""
             if facts_pilot:
+                allowed_orders = {
+                    int(order) for order in (direct_state.get("completed_orders") or [])
+                    if int(order) < int(direct_row.get("order") or 0)
+                }
                 last_segment = previous_published_segment(
                     st.session_state.turn_records,
                     str(narrative_state.get("chapter_instance_id", "") or ""),
+                    allowed_orders=allowed_orders,
                 )
                 direct_prompt_history = (
                     [{"role": "assistant", "content": last_segment}]
-                    if last_segment else authorial_prompt_history(direct_row, messages_before_turn)
+                    if last_segment else []
                 )
 
             current_chapter_prompt = build_direct_writer_prompt(
@@ -3593,7 +3598,7 @@ if user_text:
                 user_text=("Prosseguir" if automatic_direct_turn else dialogue_text),
                 user_scene_direction=("" if mary_first_turn else scene_direction),
                 interpretation=direct_interpretation,
-                previous_mary_text=previous_mary_text,
+                previous_mary_text="" if facts_pilot else previous_mary_text,
                 previous_conversation_state=previous_conversation_state,
                 active_interlocutor=active_interlocutor,
                 character_name=direct_user_character,
@@ -3927,11 +3932,13 @@ if user_text:
                 and direct_row
             ):
                 previous_segment = (
-                    previous_published_segment(
-                        st.session_state.turn_records,
-                        str(narrative_state.get("chapter_instance_id", "") or ""),
+                    last_segment if facts_pilot else (
+                        previous_published_segment(
+                            st.session_state.turn_records,
+                            str(narrative_state.get("chapter_instance_id", "") or ""),
+                        )
+                        if direct_row.get("_authorial_choices") else ""
                     )
-                    if direct_row.get("_authorial_choices") else ""
                 )
 
                 def _validate_candidate(parts, speech, **options):

@@ -319,13 +319,25 @@ def trim_authorial_speech_tail(row: dict, speech: str) -> str:
     return "".join(lines[:starts[len(expected)]]).rstrip()
 
 
-def previous_published_segment(records: list[dict], chapter_instance_id: str) -> str:
-    """Contexto literal da última interação do capítulo, não evidência atual."""
+def previous_published_segment(records: list[dict], chapter_instance_id: str,
+                               *, allowed_orders: set[int] | None = None) -> str:
+    """Última interação publicada do percurso ativo; nunca evidência atual.
+
+    For authorial memory the cursor's completed orders exclude skipped alternatives.
+    Older callers without a route filter retain the original behavior.
+    """
     if not chapter_instance_id:
         return ""
     for record in reversed(records):
         if str(record.get("chapter_instance_id") or "") != str(chapter_instance_id):
             continue
+        if allowed_orders is not None:
+            try:
+                order = int(record.get("image_order") or 0)
+            except (TypeError, ValueError):
+                continue
+            if order not in allowed_orders:
+                continue
         speech = _clean(record.get("mary_text"))
         action = _clean(record.get("mary_action"))
         if speech or action:

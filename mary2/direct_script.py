@@ -623,12 +623,10 @@ def load_direct_script_rows(
     # pode contaminar linhas anteriores nem outros momentos do roteiro.
     hurt_style_global = _clean(rows[0].get("hurt_style")) if rows else ""
     negative_prompt_global = _clean(rows[0].get("negative_prompt")) if rows else ""
-    conflict_seen = False
     for item in rows:
-        # Pilot: keep execution-specific history at and after any variable choice.
-        if authorial_choices:
-            conflict_seen = conflict_seen or bool(item.get("_conflict_row")) or bool(conflict_button_labels(item))
-        item["_facts_history_safe"] = bool(authorial_choices and not conflict_seen)
+        # Each active row owns its authored memory, including conflict alternatives.
+        # Empty cells still use the conventional history.
+        item.pop("_facts_history_safe", None)
         item["permanent_memory"] = permanent_memory_global
         item["physical_memory"] = physical_memory_global
         item["initial_description"] = _clean(item.get("initial_description"))
@@ -996,8 +994,8 @@ def direct_line_correction_prompt(row: dict, evaluation: dict) -> str:
 
 
 def authorial_facts_enabled(row: dict) -> bool:
-    """Opt in per populated automatic row, only before any variable choice."""
-    return bool(row.get("_authorial_choices") and row.get("_facts_history_safe")
+    """Use the active route's authored facts on every populated automatic row."""
+    return bool(row.get("_authorial_choices")
                 and is_automatic_direct_row(row) and _clean(row.get("relevant_facts")))
 
 
@@ -1022,7 +1020,9 @@ def authorial_facts_prompt(row: dict) -> str:
         "\n\nFATOS_RELEVANTES — MEMÓRIA AUTORAL ACUMULADA\n" + facts
         + "\nSão fatos e intenções estabelecidos antes da linha atual. "
         "Respeite quem conhece cada informação; intenções não são ações realizadas. "
-        "Use como memória, não como missão, sem repetir nem antecipar acontecimentos."
+        "Use como memória, não como missão, sem repetir nem antecipar acontecimentos. "
+        "Esta célula pertence exclusivamente ao percurso autoral ativo; "
+        "não importe acontecimentos de escolhas alternativas não executadas."
     )
 
 
