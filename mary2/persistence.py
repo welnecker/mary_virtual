@@ -705,6 +705,23 @@ def load_checkpoint(
     raise PersistenceError(f"Checkpoint não encontrado: {checkpoint_id}")
 
 
+def _run_chapter(item):
+    try:
+        state = json.loads(str(item.get("story_state_json", "") or "{}"))
+        return str(state.get("narrative", {}).get("chapter_id", "") or "").strip().casefold()
+    except (ValueError, TypeError, AttributeError):
+        return ""
+
+
+def _active_run_candidates(rows, player_id, chapter_id=None, run_id=None):
+    return [r for r in rows
+            if str(r.get("player_id", "")) == player_id
+            and str(r.get("status", "active")) == "active"
+            and (chapter_id is None or _run_chapter(r) == chapter_id.strip().casefold())
+            and (run_id is None or str(r.get("run_id", "")) == run_id)]
+
+
+@_serialized_cache
 def create_run(
     *,
     service_account_info: dict,
@@ -726,20 +743,13 @@ def create_run(
     )
     ws = _ensure_worksheet(book, RUNS_SHEET, RUN_HEADERS)
 
-    # Uma run ativa por player. Mesmo a criação automática de inicialização
-    # arquiva qualquer ativa anterior para evitar duplicação em reruns/reloads.
+    # Archive only the selected chapter, never other stories of this player.
+    chapter_id = str(story_state.get("narrative", {}).get("chapter_id", "") or "")
     rows = ws.get_all_records()
-    now_archive = _now()
-    for index, item in enumerate(rows, start=2):
-        if (
-            str(item.get("player_id", "")) == player_id
-            and str(item.get("status", "active")) == "active"
-        ):
-            ws.update(
-                range_name=f"C{index}:E{index}",
-                values=[["archived", item.get("created_at", ""), now_archive]],
-                value_input_option="RAW",
-            )
+    previous_ids = {str(item.get("run_id", "")) for item in
+                    _active_run_candidates(rows, player_id, chapter_id)}
+    if previous_ids and not archive_previous:
+        raise PersistenceError("Já existe uma execução ativa deste roteiro. Use Continuar.")
 
     run_id = new_run_id()
     now = _now()
@@ -759,16 +769,15 @@ def create_run(
         value_input_option="RAW",
     )
 
-    # Guarda adicional para reruns sequenciais: mantém somente a run recém-criada ativa.
+    # Append first: failure to create must not archive the previous run.
     refreshed = ws.get_all_records()
     _remember_run_rows(ws, refreshed)
-    for index, item in enumerate(refreshed, start=2):
-        if (
-            str(item.get("player_id", "")) == player_id
-            and str(item.get("status", "active")) == "active"
-            and str(item.get("run_id", "")) != run_id
-        ):
-            ws.update_cell(index, 3, "archived")
+    updates = [{"range": f"C{index}", "values": [["archived"]]}
+               for index, item in enumerate(refreshed, start=2)
+               if str(item.get("run_id", "")) in previous_ids
+               and str(item.get("status", "")) == "active"]
+    if updates:
+        ws.batch_update(updates, value_input_option="RAW")
 
     return run_id
 
@@ -906,6 +915,8 @@ def save_turn(
         raise PersistenceError(f"run_id não encontrado: {run_id}")
 
     row_values = runs_ws.row_values(row)
+    if len(row_values) < 3 or row_values[2] != "active":
+        raise PersistenceError("Execução arquivada. Retorne ao catálogo e use Continuar.")
     created_at = row_values[3] if len(row_values) > 3 else _now()
     current_seq = row_values[5] if len(row_values) > 5 else "0"
     try:
@@ -1483,6 +1494,9 @@ def update_run_snapshot(
     if row is None:
         raise PersistenceError(f"run_id não encontrado: {run_id}")
 
+    if runs_ws.cell(row, 3).value != "active":
+        raise PersistenceError("Execução arquivada. Retorne ao catálogo e use Continuar.")
+
     # Preserve created_at and last_seq on the server instead of reading and
     # writing them back. One batch write commits the new snapshot atomically.
     runs_ws.batch_update(
@@ -1505,6 +1519,8 @@ def load_latest_run(
     service_account_info: dict,
     player_id: str,
     interaction_limit: int = 30,
+    chapter_id: str | None = None,
+    run_id: str | None = None,
     spreadsheet_id: str = "",
     spreadsheet_title: str = "MARY_CORE_PERSISTENCE",
     owner_email: str = "",
@@ -1520,15 +1536,11 @@ def load_latest_run(
 
     runs = runs_ws.get_all_records()
     _remember_run_rows(runs_ws, runs)
-    candidates = [
-        r for r in runs
-        if str(r.get("player_id", "")) == player_id
-        and str(r.get("status", "active")) == "active"
-    ]
+    candidates = _active_run_candidates(runs, player_id, chapter_id, run_id)
     if not candidates:
         return None
 
-    candidates.sort(key=lambda r: str(r.get("updated_at", "")), reverse=True)
+    candidates.sort(key=lambda r: (str(r.get("created_at", "")), str(r.get("updated_at", ""))), reverse=True)
     run = candidates[0]
     run_id = str(run["run_id"])
 
@@ -1680,6 +1692,9 @@ def delete_interactions_from_seq(
     run_row = _find_run_row(runs_ws, run_id)
     if run_row is None:
         raise PersistenceError(f"run_id não encontrado: {run_id}")
+
+    if runs_ws.cell(run_row, 3).value != "active":
+        raise PersistenceError("Execução arquivada. Retorne ao catálogo e use Continuar.")
 
     records = interactions_ws.get_all_records()
     selected: dict | None = None

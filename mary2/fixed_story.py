@@ -149,11 +149,25 @@ def render_gateway():
                     st.subheader(row["TITULO"] or row["ROTEIRO"])
                     st.write(row["SINOPSE"])
                     left, right = st.columns(2)
-                    if left.button("Interagir", key=f'interactive_{i}', disabled=not enabled(row["INTERATIVO"]), use_container_width=True):
-                        st.session_state["publication_start_script"] = row["ROTEIRO"]
-                        st.session_state["publication_mode"] = "interactive"
+                    if left.button("Continuar", key=f'interactive_{i}', disabled=not enabled(row["INTERATIVO"]), use_container_width=True):
+                        st.session_state.pop("publication_confirm_restart", None)
+                        st.session_state.update(publication_start_script=row["ROTEIRO"],
+                                                publication_action="continue", publication_mode="interactive")
                         st.rerun()
-                    if right.button("Ler / Ouvir", key=f'fixed_{i}', disabled=not (enabled(row["FIXO"]) and grouped.get(row["ROTEIRO"])), use_container_width=True):
+                    if right.button("Reiniciar", key=f'restart_{i}', disabled=not enabled(row["INTERATIVO"]), use_container_width=True):
+                        st.session_state["publication_confirm_restart"] = row["ROTEIRO"]
+                    if st.session_state.get("publication_confirm_restart") == row["ROTEIRO"]:
+                        st.warning("Reiniciar arquiva a execução atual deste roteiro. Confirma?")
+                        confirm, cancel = st.columns(2)
+                        if confirm.button("Confirmar reinício", key=f'confirm_{i}'):
+                            st.session_state.pop("publication_confirm_restart", None)
+                            st.session_state.update(publication_start_script=row["ROTEIRO"],
+                                                    publication_action="restart", publication_mode="interactive")
+                            st.rerun()
+                        if cancel.button("Cancelar", key=f'cancel_{i}'):
+                            st.session_state.pop("publication_confirm_restart", None)
+                            st.rerun()
+                    if st.button("Ler / Ouvir", key=f'fixed_{i}', disabled=not (enabled(row["FIXO"]) and grouped.get(row["ROTEIRO"])), use_container_width=True):
                         st.session_state.update(publication_mode="fixed", publication_script=row["ROTEIRO"], publication_index=0)
                         st.rerun()
         if not catalog:
