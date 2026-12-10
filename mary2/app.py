@@ -227,6 +227,9 @@ def _require_access_password() -> None:
 
 _require_access_password()
 
+from fixed_story import render_gateway
+render_gateway()
+
 _LOG = logging.getLogger(__name__)
 
 BUILD_ID = "2026-10-09-sheet-runtime-v8.5-full-user-turn"
@@ -1295,6 +1298,59 @@ for key, default in {
 
 # Recupera a história uma única vez por sessão Streamlit.
 persistence = persistence_config()
+# A escolha explícita de um card inicia uma nova execução do roteiro.
+if st.session_state.get("publication_start_script"):
+    selected_script = st.session_state["publication_start_script"]
+    if not persistence:
+        st.error("Configure a persistência antes de iniciar o roteiro.")
+        st.stop()
+    try:
+        fresh_catalog = load_direct_script_catalog(
+            service_account_info=persistence["service_account_info"],
+            spreadsheet_id=persistence["spreadsheet_id"],
+            worksheet_name="MINHA_SUGESTAO",
+        )
+        if not any(str(item["script_id"]) == selected_script
+                   and int(item.get("executable_row_count", 0) or 0) > 0
+                   for item in fresh_catalog):
+            raise ValueError("Roteiro não executável na planilha.")
+        initial_state = new_state(selected_script)
+        initial_scene = _initial_scene(selected_script)
+        info = ensure_schema(
+            service_account_info=persistence["service_account_info"],
+            spreadsheet_id=persistence["spreadsheet_id"],
+            spreadsheet_title=persistence["spreadsheet_title"],
+            owner_email=persistence["owner_email"],
+        )
+        new_run_id = create_run(
+            service_account_info=persistence["service_account_info"],
+            spreadsheet_id=info["spreadsheet_id"],
+            spreadsheet_title=persistence["spreadsheet_title"],
+            owner_email=persistence["owner_email"],
+            player_id=persistence["player_id"],
+            active_user_role="PERSONAGEM_DA_CENA",
+            story_ledger=story_ledger_text(initial_state),
+            scene_state=initial_scene,
+            story_state=initial_state,
+            archive_previous=True,
+        )
+        reset_local_story(initial_state=initial_state, initial_scene=initial_scene)
+        for key in ("_mary_telegram_pilot", "_token_usage_pending",
+                    "_openrouter_diagnostic_pending", "_narrative_correction_pending"):
+            st.session_state.pop(key, None)
+        st.session_state.update(rollback_notice="", rollback_retry_text="", audit_error="",
+            hybrid_script_cache={}, spreadsheet_url=info["spreadsheet_url"],
+            run_id=new_run_id, persistence_loaded=True, persistence_error="")
+        st.session_state.pop("publication_start_script", None)
+    except Exception:
+        _LOG.exception("Falha ao iniciar roteiro do catálogo")
+        st.error("Não foi possível iniciar o roteiro selecionado.")
+        if st.button("Voltar ao catálogo", key="publication_failed_home"):
+            st.session_state.pop("publication_start_script", None)
+            st.session_state.pop("publication_mode", None)
+            st.rerun()
+        st.stop()
+
 if persistence and not st.session_state.persistence_loaded:
     try:
         info = ensure_schema(
