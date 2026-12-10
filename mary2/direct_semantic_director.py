@@ -8,6 +8,7 @@ from openrouter_client import chat
 from direct_script import (
     authored_dialogue_speakers, required_dialogue_speakers, authored_dialogue_moves,
     normalize_dialogue_name, is_automatic_direct_row,
+    authorial_facts_enabled, authorial_facts_prompt,
 )
 
 
@@ -583,6 +584,7 @@ def validate_direct_semantic_turn(
            + _clean(row.get("initial_description"))
            + "\nFonte factual local, sem obrigação de verbalização ou ação."
            if _clean(row.get("initial_description")) else "")
+        + (authorial_facts_prompt(row) if authorial_facts_enabled(row) else "")
     )
 
     understanding = (

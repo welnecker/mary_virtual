@@ -87,6 +87,8 @@ DIRECT_HEADERS = {
     "memória instantânea": "instant_memory",
     "memoria instantanea": "instant_memory",
     "memória instantânea-local": "instant_memory",
+    "fatos_relevantes": "relevant_facts",
+    "fatos relevantes": "relevant_facts",
     "memoria instantanea-local": "instant_memory",
     "memória permanente": "permanent_memory",
     "memoria permanente": "permanent_memory",
@@ -621,7 +623,12 @@ def load_direct_script_rows(
     # pode contaminar linhas anteriores nem outros momentos do roteiro.
     hurt_style_global = _clean(rows[0].get("hurt_style")) if rows else ""
     negative_prompt_global = _clean(rows[0].get("negative_prompt")) if rows else ""
+    conflict_seen = False
     for item in rows:
+        # Pilot: keep execution-specific history at and after any variable choice.
+        if authorial_choices:
+            conflict_seen = conflict_seen or bool(item.get("_conflict_row")) or bool(conflict_button_labels(item))
+        item["_facts_history_safe"] = bool(authorial_choices and not conflict_seen)
         item["permanent_memory"] = permanent_memory_global
         item["physical_memory"] = physical_memory_global
         item["initial_description"] = _clean(item.get("initial_description"))
@@ -988,6 +995,37 @@ def direct_line_correction_prompt(row: dict, evaluation: dict) -> str:
     )
 
 
+def authorial_facts_enabled(row: dict) -> bool:
+    """Opt in per populated automatic row, only before any variable choice."""
+    return bool(row.get("_authorial_choices") and row.get("_facts_history_safe")
+                and is_automatic_direct_row(row) and _clean(row.get("relevant_facts")))
+
+
+def authorial_prompt_history(row: dict, messages: list[dict] | None) -> list[dict]:
+    """Only last published exchange in the facts pilot; never mutate history."""
+    history = list(messages or [])
+    if not authorial_facts_enabled(row):
+        return history
+    for i in range(len(history) - 1, -1, -1):
+        msg = history[i]
+        if isinstance(msg, dict) and msg.get("role") == "assistant" and _clean(msg.get("content")):
+            start = i - 1 if i > 0 and isinstance(history[i - 1], dict) and history[i - 1].get("role") == "user" else i
+            return history[start:]
+    return history[-1:]
+
+
+def authorial_facts_prompt(row: dict) -> str:
+    facts = _clean(row.get("relevant_facts"))
+    if not facts:
+        return ""
+    return (
+        "\n\nFATOS_RELEVANTES — MEMÓRIA AUTORAL ACUMULADA\n" + facts
+        + "\nSão fatos e intenções estabelecidos antes da linha atual. "
+        "Respeite quem conhece cada informação; intenções não são ações realizadas. "
+        "Use como memória, não como missão, sem repetir nem antecipar acontecimentos."
+    )
+
+
 def build_direct_writer_prompt(
     *,
     row: dict,
@@ -1037,7 +1075,7 @@ def build_direct_writer_prompt(
     # Não deve ser interpretada como onomatopeia ou instrução do Redator.
 
     conversation_lines: list[str] = []
-    for message in (recent_messages or []):
+    for message in authorial_prompt_history(row, recent_messages):
         if not isinstance(message, dict):
             continue
         role = _clean(message.get("role")).lower()
@@ -1087,6 +1125,7 @@ def build_direct_writer_prompt(
            + _clean(row.get("initial_description"))
            + "\nUse estes fatos e conhecimentos seletivamente, sem obrigação de verbalizá-los ou transformá-los em ações. Preserve os fatos estabelecidos; não invente circunstâncias relevantes do passado."
            if _clean(row.get("initial_description")) else "")
+        + (authorial_facts_prompt(row) if authorial_facts_enabled(row) else "")
         + "\n\nREGRA DE REVELAÇÃO DA LINHA ATUAL\n"
         + (_clean(row.get("revelation_policy")) or "(sem restrição autoral específica)")
         + "\n\nIMPORTANTE SOBRE REVELAÇÃO\n"
@@ -1102,8 +1141,9 @@ def build_direct_writer_prompt(
         + "\n\n"
 
         "==================================================\n"
-        "CONVERSA REAL — FONTE PRINCIPAL DE CONTINUIDADE\n"
-        "==================================================\n"
+        + ("ÚLTIMA INTERAÇÃO PUBLICADA — CONTINUIDADE\n" if authorial_facts_enabled(row)
+           else "CONVERSA REAL — FONTE PRINCIPAL DE CONTINUIDADE\n")
+        + "==================================================\n"
         + conversation_text
         + "\n\n"
         + (
@@ -1258,7 +1298,7 @@ def build_direct_correction_messages(
     ))
     history = [
         {"role": m["role"], "content": _clean(m.get("content"))}
-        for m in (recent_messages or []) if isinstance(m, dict)
+        for m in authorial_prompt_history(row, recent_messages) if isinstance(m, dict)
         and m.get("role") in {"assistant", "user"} and _clean(m.get("content"))
     ]
     # Keep the last complete exchange, not just an isolated assistant answer.
@@ -1292,6 +1332,8 @@ def build_direct_correction_messages(
         value = _clean(row.get(key))
         if value:
             guides[label] = value
+    if authorial_facts_enabled(row):
+        guides["FATOS_RELEVANTES"] = _clean(row.get("relevant_facts"))
     guides["FALA-GUIA"] = speech_guide
     guides["SEQUÊNCIA VERBAL AUTORAL"] = speakers
     guides["MODO"] = "automático" if automatic else ("bloqueado" if blocked else "manual")
@@ -1317,7 +1359,9 @@ def build_direct_correction_messages(
     contract = (
         "Você é o Redator corretivo de Mary. Corrija a candidata, não crie outro turno. "
         "Preserve as partes coerentes e a voz natural dos personagens. Os guias são soberanos; "
-        "memórias e conversa publicada são fatos, não novas tarefas. Apoio semântico é secundário. "
+        "memórias e conversa publicada são contexto, não novas tarefas. FATOS_RELEVANTES, quando presente, "
+        "é memória anterior à linha: preserve quem conhece cada fato e não trate intenções como ações realizadas. "
+        "Apoio semântico é secundário. "
         "A candidata não é fato publicado. Não invente fatos, nem antecipe linhas ou conhecimento: "
         "a FALA-GUIA é sequência temporal; cada personagem só conhece uma informação após sua revelação. "
         "Respeite REVELAÇÃO, PROMPT NEGATIVO, limites físicos e emocionais. "

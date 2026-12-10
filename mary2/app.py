@@ -77,6 +77,8 @@ from direct_script import (
     build_direct_chapter,
     build_direct_writer_prompt,
     build_direct_correction_messages,
+    authorial_facts_enabled,
+    authorial_prompt_history,
     current_direct_row,
     direct_chapter_id,
     direct_script_id_from_chapter_id,
@@ -3570,10 +3572,24 @@ if user_text:
             if not direct_user_character and selected_role.upper() == "PERSONAGEM_DA_CENA":
                 direct_user_character = "Personagem da cena"
 
+            # Pilot uses the actual last published action/dialogue, not just speech
+            # cached in session messages. Keep full history for all other rows.
+            direct_prompt_history = messages_before_turn
+            facts_pilot = authorial_facts_enabled(direct_row)
+            if facts_pilot:
+                last_segment = previous_published_segment(
+                    st.session_state.turn_records,
+                    str(narrative_state.get("chapter_instance_id", "") or ""),
+                )
+                direct_prompt_history = (
+                    [{"role": "assistant", "content": last_segment}]
+                    if last_segment else authorial_prompt_history(direct_row, messages_before_turn)
+                )
+
             current_chapter_prompt = build_direct_writer_prompt(
                 row=direct_row,
                 all_rows=direct_rows,
-                recent_messages=messages_before_turn,
+                recent_messages=direct_prompt_history,
                 user_text=("Prosseguir" if automatic_direct_turn else dialogue_text),
                 user_scene_direction=("" if mary_first_turn else scene_direction),
                 interpretation=direct_interpretation,
@@ -3933,11 +3949,11 @@ if user_text:
                 def _correct_candidate(candidate, instructions):
                     correction_messages = build_direct_correction_messages(
                         row=direct_row, candidate=candidate, instructions=instructions,
-                        recent_messages=messages_before_turn,
+                        recent_messages=direct_prompt_history,
                         user_text=("Prosseguir" if automatic_direct_turn else dialogue_text),
                         user_scene_direction=("" if mary_first_turn else scene_direction),
                         interpretation=direct_interpretation,
-                        previous_mary_text=previous_mary_text,
+                        previous_mary_text="" if facts_pilot else previous_mary_text,
                         previous_conversation_state=previous_conversation_state,
                         active_interlocutor=active_interlocutor,
                         character_name=direct_user_character,
