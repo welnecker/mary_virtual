@@ -8,7 +8,6 @@ from openrouter_client import chat
 from direct_script import (
     authored_dialogue_speakers, required_dialogue_speakers, authored_dialogue_moves,
     normalize_dialogue_name, is_automatic_direct_row,
-    authorial_facts_enabled, authorial_facts_prompt,
 )
 
 
@@ -596,7 +595,6 @@ def validate_direct_semantic_turn(
            + _clean(row.get("initial_description"))
            + "\nFonte factual local, sem obrigação de verbalização ou ação."
            if _clean(row.get("initial_description")) else "")
-        + (authorial_facts_prompt(row) if authorial_facts_enabled(row) else "")
     )
 
     understanding = (
@@ -611,18 +609,26 @@ def validate_direct_semantic_turn(
         + "\nSubtexto: " + (_clean(interpretation.get("subtext")) or "(nenhum)")
     )
 
+    # Compact only empty legacy inputs, not genuine user evidence.
+    compact_automatic = bool(positional and automatic_row and not _clean(user_text)
+                             and not _clean(user_scene_direction) and not obligation_exists
+                             and not grounded_recent_facts and not history)
     payload = (
         "FONTES AUTORITATIVAS\n"
         + authoritative
-        + "\n\nFALA-GUIA ORIGINAL\n"
-        + ("Interpretar (modo técnico)" if interpret_mode else (speech_guide or "(nenhuma)"))
+        + ("\n\nFALA-GUIA ORIGINAL\n"
+           + ("Interpretar (modo técnico)" if interpret_mode else (speech_guide or "(nenhuma)"))
+           if not positional else "")
         + ("\n\nDIREÇÃO AUTORAL DE INTERPRETAÇÃO — FOCO, NÃO TEXTO LITERAL\n" + interpret_direction if interpret_direction else "")
         + ("\n\nSEQUÊNCIA VERBAL AUTORAL: " + (" → ".join(required_secondary_speakers) or "(nenhuma fala delegada)")
            + "\nConfira cada ocorrência nominal em [FALA], na ordem indicada, inclusive repetições."
-           if authored_speakers else "")
-        + ("\n\nMOVIMENTOS VERBAIS AUTORAIS E REALIZADOS, PAREADOS POR POSIÇÃO\n"
-           + "\n".join(f"{guide['id']} {guide['speaker']}: {guide['direction']}\nRealizado: {spoken['text']}"
-                       for guide, spoken in zip(expected_moves, actual_moves))
+           if authored_speakers and not positional else "")
+        + ("\n\nMOVIMENTOS VERBAIS AUTORAIS — PAREAMENTO POR POSIÇÃO\n"
+           + "\n".join(f"{guide['id']} {guide['speaker']}: {guide['direction']}"
+                       for guide in expected_moves)
+           + "\nA sequência nominal já foi conferida pelo Python. Pareie fala_N com a N-ésima "
+             "participação da RESPOSTA ATUAL DE MARY abaixo, incluindo continuações; "
+             "julgue a intenção e cite somente a participação correspondente."
            if positional else "")
         + ("\nMODO AUTOMÁTICO: o roteiro autoriza as falas nominais indicadas, inclusive do personagem habitualmente controlado pelo usuário; não as atribua ao usuário real."
            if automatic_row else "\nMODO MANUAL/BLOQUEADO: preserve o controle exclusivo do personagem do usuário: " + (user_character or "(identidade não informada)"))
@@ -632,12 +638,13 @@ def validate_direct_semantic_turn(
         + (_clean(row.get("action_guide")) or "(sem ação especificada)")
         + "\n\nAÇÕES AFIRMATIVAS DE MARY A COMPROVAR (somente quando aplicáveis)\n"
         + ("\n".join(f"- acao_{index + 1}: {item}" for index, item in enumerate(authored_actions)) or "(nenhuma extraída; julgue a missão semântica da linha)")
-        + "\n\nPARTICIPAÇÕES VERBAIS EXPLÍCITAS\n"
-        + (", ".join(required_secondary_speakers) or "(nenhuma obrigação verbal explícita)")
-        + "\nQuando exigida, confira fala identificável da personagem na RESPOSTA ATUAL, nunca apenas uma menção por Mary.\n"
+        + ("\n\nPARTICIPAÇÕES VERBAIS EXPLÍCITAS\n"
+           + (", ".join(required_secondary_speakers) or "(nenhuma obrigação verbal explícita)")
+           + "\nQuando exigida, confira fala identificável da personagem na RESPOSTA ATUAL, nunca apenas uma menção por Mary.\n"
+           if not positional else "")
         + "\n\nREGRA DE REVELAÇÃO DA LINHA ATUAL\n"
         + (revelation_policy or "(sem restrição autoral específica)")
-        + "\n\nENTRADA ORIGINAL DO USUÁRIO — CONFERÊNCIA INDEPENDENTE\n"
+        + ("\n\nENTRADA ORIGINAL DO USUÁRIO — CONFERÊNCIA INDEPENDENTE\n"
         + "Fala literal: " + (_clean(user_text) or "(sem fala)") + "\n"
         + "Encenação literal: " + (_clean(user_scene_direction) or "(nenhuma)") + "\n"
         + "Para validar sujeito, alvo e ações, confronte a hipótese da Compreensão com estes trechos literais e com a conversa, nunca trate a interpretação como evidência autônoma.\n"
@@ -647,6 +654,8 @@ def validate_direct_semantic_turn(
         + (obligation_text if obligation_exists else "(nenhuma)")
         + "\n\nFATOS/DECISÕES RECENTES DO USUÁRIO — TRECHOS LITERAIS ATERRADOS\n"
         + ("\n".join(f"- {value}" for value in grounded_recent_facts) or "(nenhum)")
+           if not compact_automatic else
+           "\n\nTURNO AUTORAL AUTOMÁTICO: sem entrada, obrigação ou fatos recentes do usuário real.\n")
         + (
             "\n\nÚLTIMO SEGMENTO PUBLICADO — CONTINUIDADE, NÃO EVIDÊNCIA DA LINHA ATUAL\n"
             + _clean(previous_published)
@@ -655,8 +664,8 @@ def validate_direct_semantic_turn(
               "Não use este segmento como evidência de execução da linha atual."
             if row.get("_authorial_choices") and _clean(previous_published) else ""
         )
-        + "\n\nCONVERSA ANTERIOR DA LINHA ATIVA\n"
-        + conversation
+        + ("\n\nCONVERSA ANTERIOR DA LINHA ATIVA\n" + conversation
+           if not compact_automatic else "")
         + "\n\nRESPOSTA ATUAL DE MARY\n"
         + (_clean(mary_text) or "(sem fala neste turno)")
         + "\n\nACAO ATUAL REALIZADA POR MARY\n"

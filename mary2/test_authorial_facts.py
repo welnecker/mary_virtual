@@ -60,6 +60,29 @@ class AuthorialFactsTests(unittest.TestCase):
                          "Falas:\nDespedida hostil")
         self.assertEqual(previous_published_segment(records, "chapter", allowed_orders=set()), "")
 
+    def test_director_context_excludes_accumulated_memory(self):
+        from unittest.mock import patch
+        from direct_semantic_director import validate_direct_semantic_turn
+        row = dict(self.row, relevant_facts="MARCADOR_MEMORIA_ACUMULADA",
+                   instant_memory="MARCADOR_LOCAL",
+                   speech_guide="Interpretar Mary: MARCADOR_GUIA")
+        captured = {}
+        def fake_chat(**kwargs):
+            captured.update(kwargs)
+            return "{}"
+        with patch("direct_semantic_director.chat", side_effect=fake_chat):
+            validate_direct_semantic_turn(
+                api_key="test", model="test", fallback_model="test",
+                row=row, interpretation={}, mary_text="Mary: MARCADOR_FALA",
+                previous_published="MARCADOR_ANTERIOR")
+        payload = captured["messages"][1]["content"]
+        self.assertNotIn("MARCADOR_MEMORIA_ACUMULADA", payload)
+        self.assertIn("MARCADOR_LOCAL", payload)
+        self.assertIn("MARCADOR_ANTERIOR", payload)
+        self.assertEqual(payload.count("MARCADOR_GUIA"), 1)
+        self.assertEqual(payload.count("MARCADOR_FALA"), 1)
+        self.assertNotIn("COMPREENSÃO DA ENTRADA ATUAL", payload)
+
     def test_first_turn(self):
         self.assertEqual(authorial_prompt_history(self.row, []), [])
 
