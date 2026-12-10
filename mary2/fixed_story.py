@@ -4,7 +4,6 @@ from urllib.parse import urlsplit
 import json
 import base64
 import html
-import streamlit.components.v1 as components
 import gspread
 import streamlit as st
 
@@ -99,15 +98,15 @@ def show_cover(value):
     try:
         src = html.escape(_cover_uri(video, "video/webm"), quote=True)
         poster = html.escape(_cover_uri(still, "image/webp"), quote=True) if still else ""
-        # Responsive width inside the card; no playback controls or audio.
-        components.html(
-            f'<style>body{{margin:0}}video,img{{width:100%;height:100%;object-fit:contain}}</style>'
-            f'<video id="cover" autoplay muted loop playsinline preload="metadata" poster="{poster}" src="{src}"></video>'
-            f'<img id="fallback" src="{poster}" alt="Capa" style="display:none">'
-            '<script>const v=document.getElementById("cover");'
-            'v.addEventListener("error",()=>{v.style.display="none";'
-            'document.getElementById("fallback").style.display="block"});</script>',
-            height=360, scrolling=False,
+        # Render in the card's own DOM, not a fixed-height iframe.
+        # Intrinsic video dimensions determine the height at every screen width.
+        st.markdown(
+            f'<video autoplay muted loop playsinline preload="metadata" '
+            f'poster="{poster}" src="{src}" '
+            'style="display:block;width:100%;max-width:100%;height:auto;'
+            'object-fit:contain;border-radius:4px;" '
+            'aria-label="Capa animada do roteiro"></video>',
+            unsafe_allow_html=True,
         )
     except (OSError, ValueError):
         if still:
