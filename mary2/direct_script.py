@@ -1232,3 +1232,110 @@ def build_direct_writer_prompt(
         + "Não misture os canais. Repita [FALA] ou [AÇÃO] sempre que alternar entre eles; "
         "não escreva fala de personagem dentro de [AÇÃO]."
     )
+
+
+def build_direct_correction_messages(
+    *, row: dict, candidate: str, instructions: str,
+    recent_messages: list[dict] | None = None, user_text: str = "",
+    user_scene_direction: str = "", interpretation: dict | None = None,
+    previous_mary_text: str = "", previous_conversation_state: dict | None = None,
+    active_interlocutor: str = "", character_name: str = "",
+    handoff_text: str = "", telegram: bool = False,
+) -> list[dict]:
+    """Compact repair contract; expand conversation for nonstructural failures.
+
+    Never truncate authorial guides or memories. No extra LLM call, no future rows.
+    The normal director still validates the recomposed candidate.
+    """
+    interpretation = interpretation if isinstance(interpretation, dict) else {}
+    # Only known local structure failures use the short history. Unknown or
+    # semantic failures retain the complete history supplied to the first writer.
+    structural = any(marker in instructions.casefold() for marker in (
+        "participações ausentes", "ordem esperada:", "produza fala verbal limpa",
+    )) and not any(marker in instructions.casefold() for marker in (
+        "contradição", "revelação violada", "incoerência", "antecipação",
+        "conversation_consistency", "hard_contradiction", "revelation_violation",
+    ))
+    history = [
+        {"role": m["role"], "content": _clean(m.get("content"))}
+        for m in (recent_messages or []) if isinstance(m, dict)
+        and m.get("role") in {"assistant", "user"} and _clean(m.get("content"))
+    ]
+    # Keep the last complete exchange, not just an isolated assistant answer.
+    if structural:
+        last_assistant = next((i for i in range(len(history)-1, -1, -1)
+                               if history[i]["role"] == "assistant"), None)
+        if last_assistant is not None:
+            start = last_assistant
+            if start > 0 and history[start-1]["role"] == "user":
+                start -= 1
+            history = history[start:]
+        else:
+            history = history[-2:]
+    automatic = is_automatic_direct_row(row)
+    blocked = is_blocked_direct_row(row)
+    speech_guide = _resolve_placeholders(row.get("speech_guide", ""), character_name=character_name)
+    speakers = required_dialogue_speakers(speech_guide, automatic=automatic,
+                                         user_character=character_name or active_interlocutor)
+    guides = {}
+    for key, label in (
+        ("action_guide", "DESCRIÇÃO-GUIA"), ("thought_guide", "PENSAMENTO-GUIA"),
+        ("style", "TOM/ATITUDE"), ("instant_memory", "MEMÓRIA INSTANTÂNEA-LOCAL"),
+        ("permanent_memory", "MEMÓRIA PERMANENTE-GLOBAL"), ("physical_memory", "MEMÓRIA FÍSICA-GLOBAL"),
+        ("initial_description", "DESCRIÇÃO INICIAL-CENA"), ("objective", "OBJETIVO ATUAL"),
+        ("current_goal", "OBJETIVO ATUAL"), ("interlocutor_direction", "DIREÇÃO DOS INTERLOCUTORES"),
+        ("revelation_policy", "REVELAÇÃO"), ("negative_prompt", "PROMPT NEGATIVO"),
+        ("hurt_style", "ORGULHO FERIDO"), ("conflict_reason", "MOTIVO DO CONFLITO"),
+        ("wardrobe", "VESTIMENTA"), ("physical_action", "ENCENAÇÃO FÍSICA"),
+        ("recent_memory", "MEMÓRIA RECENTE"),
+    ):
+        value = _clean(row.get(key))
+        if value:
+            guides[label] = value
+    guides["FALA-GUIA"] = speech_guide
+    guides["SEQUÊNCIA VERBAL AUTORAL"] = speakers
+    guides["MODO"] = "automático" if automatic else ("bloqueado" if blocked else "manual")
+    support = {k: interpretation[k] for k in (
+        "relation_to_previous", "move", "literal_meaning", "user_meaning",
+        "user_obligation", "recent_user_facts", "emotional_status",
+    ) if k in interpretation}
+    payload = {
+        "linha_autoral": guides,
+        "interlocutor": active_interlocutor,
+        "personagem_do_usuario": character_name,
+        "conversa_publicada": history,
+        "fala_atual_usuario": "" if automatic or blocked else user_text,
+        "encenacao_atual_usuario": "" if automatic or blocked else user_scene_direction,
+        "apoio_semantico": support,
+    }
+    if previous_mary_text and not any(m["role"] == "assistant" and m["content"] == previous_mary_text.strip() for m in history):
+        payload["ultima_fala_publicada"] = previous_mary_text
+    if previous_conversation_state:
+        payload["estado_conversacional"] = previous_conversation_state
+    if handoff_text and handoff_text != "(nenhum)":
+        payload["transicao_anterior"] = handoff_text
+    contract = (
+        "Você é o Redator corretivo de Mary. Corrija a candidata, não crie outro turno. "
+        "Preserve as partes coerentes e a voz natural dos personagens. Os guias são soberanos; "
+        "memórias e conversa publicada são fatos, não novas tarefas. Apoio semântico é secundário. "
+        "A candidata não é fato publicado. Não invente fatos, nem antecipe linhas ou conhecimento: "
+        "a FALA-GUIA é sequência temporal; cada personagem só conhece uma informação após sua revelação. "
+        "Respeite REVELAÇÃO, PROMPT NEGATIVO, limites físicos e emocionais. "
+        "Identifique cada participação com Nome:, inclusive nomes repetidos, na ordem autoral. "
+        "Não funda nem acrescente participações. Pare na última participação autoral quando aplicável. "
+        "Em modo automático, interprete o personagem do usuário apenas nas participações nominais autorizadas; "
+        "em modo manual/bloqueado, não invente fala, ação ou decisão dele. "
+        "Prosseguir é controle, não fala. Mantenha os sons delimitados por § exatamente no evento previsto, "
+        "sem os delimitadores. Não misture [AÇÃO], [FALA], [PENSAMENTO]. "
+        "Pensamento inicial não conhece fatos revelados posteriormente; respeite SEM PENSAMENTO. "
+        "Responda à manifestação real do usuário, sem espelhá-la."
+    )
+    if telegram:
+        contract += (" Canal Telegram: somente a fala verbal de Mary será enviada; "
+                     "sem narração de gestos, digitação ou aplicativo, nem resposta inventada do destinatário.")
+    return [
+        {"role": "system", "content": contract + "\n\nCONTEXTO CORRETIVO\n" + json.dumps(payload, ensure_ascii=False, default=str)},
+        {"role": "assistant", "content": candidate},
+        {"role": "system", "content": instructions},
+    ]
+

@@ -21,7 +21,8 @@ import gspread
 import streamlit as st
 
 from direct_script import (
-    load_direct_script_rows, build_direct_writer_prompt, hurt_loop_max_interactions, resolve_hurt_loop_row,
+    load_direct_script_rows, build_direct_writer_prompt, build_direct_correction_messages,
+    hurt_loop_max_interactions, resolve_hurt_loop_row,
     ensure_direct_state, register_direct_user_reply, current_direct_row,
     mark_direct_line_emitted,
 )
@@ -514,10 +515,14 @@ def _generate(
     try:
         raw, _ = validate_and_repair(
             write(messages), validate=check, audit=audit, speech_required=True,
-            correct=lambda candidate, instructions: write([
-                *messages, {"role": "assistant", "content": candidate},
-                {"role": "system", "content": instructions},
-            ]),
+            correct=lambda candidate, instructions: write(build_direct_correction_messages(
+                row=active_row, candidate=candidate, instructions=instructions,
+                recent_messages=history, user_text=user_text,
+                interpretation=understanding, previous_mary_text=previous_mary,
+                previous_conversation_state=previous_state,
+                active_interlocutor=interlocutor, character_name=interlocutor,
+                telegram=True,
+            )),
         )
     except OpenRouterError as exc:
         raise _ProcessingFailure("semantic_rejected", str(exc)) from exc

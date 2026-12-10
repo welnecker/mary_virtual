@@ -76,6 +76,7 @@ from direct_script import (
     conflict_button_labels,
     build_direct_chapter,
     build_direct_writer_prompt,
+    build_direct_correction_messages,
     current_direct_row,
     direct_chapter_id,
     direct_script_id_from_chapter_id,
@@ -3930,11 +3931,18 @@ if user_text:
                     )
 
                 def _correct_candidate(candidate, instructions):
-                    correction_messages = [
-                        *llm_messages,
-                        {"role": "assistant", "content": candidate},
-                        {"role": "system", "content": instructions},
-                    ]
+                    correction_messages = build_direct_correction_messages(
+                        row=direct_row, candidate=candidate, instructions=instructions,
+                        recent_messages=messages_before_turn,
+                        user_text=("Prosseguir" if automatic_direct_turn else dialogue_text),
+                        user_scene_direction=("" if mary_first_turn else scene_direction),
+                        interpretation=direct_interpretation,
+                        previous_mary_text=previous_mary_text,
+                        previous_conversation_state=previous_conversation_state,
+                        active_interlocutor=active_interlocutor,
+                        character_name=direct_user_character,
+                        handoff_text=direct_handoff_text,
+                    )
                     replacement = chat(
                         api_key=api_key, model=model, fallback_model=fallback,
                         messages=correction_messages, call_type="REDACTOR_RETRY",
