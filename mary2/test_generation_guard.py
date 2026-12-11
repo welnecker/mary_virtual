@@ -205,3 +205,44 @@ class SceneEfficiencyTests(TestCase):
         model = "deepseek/deepseek-v4.1-flash-1017"
         self.assertEqual(_request_config(model, "SEMANTIC_DIRECTOR", 2600, recovery=False)["max_tokens"], 2600)
         self.assertGreaterEqual(_request_config(model, "SEMANTIC_DIRECTOR", 2600, recovery=True)["max_tokens"], 4500)
+
+
+class IsolatedSceneSanitationTests(TestCase):
+    def test_logged_line_three_example_is_removed(self):
+        from output_filter import parse_isolated_scene, isolated_scene_issue
+        raw = ('"\n\nSilvia serve as taças.\n\nExemplo:\n'
+               '[AÇÃO]\nDescrição breve.\n[PENSAMENTO]\nPensamento em primeira pessoa.\n\n'
+               '[AÇÃO]\nSilvia enche as taças.\n[PENSAMENTO]\nQue venham as aventuras.')
+        parts = parse_isolated_scene(raw)
+        self.assertEqual(parts["action"], "Silvia enche as taças.")
+        self.assertEqual(parts["thought"], "Que venham as aventuras.")
+        self.assertFalse(isolated_scene_issue(parts, action_required=True))
+
+    def test_logged_line_two_echo_is_rejected(self):
+        from output_filter import parse_isolated_scene, isolated_scene_issue
+        raw = ("Gere [AÇÃO] e [PENSAMENTO] conforme as instruções. Não marque [FALA].\n"
+               "[AÇÃO]: Mary para diante da cabine.\n[PENSAMENTO]: Finalmente.")
+        self.assertTrue(isolated_scene_issue(parse_isolated_scene(raw), action_required=True))
+
+    def test_logged_line_four_contract_echo_is_rejected(self):
+        from output_filter import parse_isolated_scene, isolated_scene_issue
+        raw = ("Gere [AÇÃO] e [PENSAMENTO] em português. A descrição-guia é soberana. "
+               "Não escreva falas, nem marque [FALA].")
+        self.assertTrue(isolated_scene_issue(parse_isolated_scene(raw), action_required=True))
+
+    def test_distinct_duplicate_blocks_are_rejected(self):
+        from output_filter import parse_isolated_scene, isolated_scene_issue
+        raw = "[AÇÃO]\nMary abre a porta.\n[AÇÃO]\nMary fecha a porta."
+        self.assertTrue(isolated_scene_issue(parse_isolated_scene(raw), action_required=True))
+
+    def test_placeholder_only_is_rejected(self):
+        from output_filter import parse_isolated_scene, isolated_scene_issue
+        raw = "[AÇÃO]\nDescrição breve.\n[PENSAMENTO]\nPensamento em primeira pessoa."
+        self.assertTrue(isolated_scene_issue(parse_isolated_scene(raw), action_required=False))
+
+    def test_clean_scene_preserved(self):
+        from output_filter import parse_isolated_scene, isolated_scene_issue
+        raw = "[AÇÃO]: Mary abre a porta.\n[PENSAMENTO]: Finalmente."
+        parts = parse_isolated_scene(raw)
+        self.assertEqual(parts, {"action": "Mary abre a porta.", "thought": "Finalmente.", "speech": ""})
+        self.assertFalse(isolated_scene_issue(parts, action_required=True))
