@@ -3896,7 +3896,7 @@ if user_text:
                                          max_tokens=700, call_type="REDACTOR_SCENE")
                         parts = parse_isolated_scene(generated, thought_disabled=thought_disabled)
                         requires_action = action_required and (current is None or "action" in targets)
-                        issue = direct_output_issue(generated) or isolated_scene_issue(parts, action_required=requires_action)
+                        issue = isolated_scene_issue(parts, action_required=requires_action) or direct_output_issue(generated)
                         _record_narrative_correction(
                             correction_type="ISOLATED_SCENE",
                             phase="FORMAT_RETRY" if format_attempt else ("RETRY" if current is not None else "INITIAL"),
@@ -3910,7 +3910,7 @@ if user_text:
                             # Only isolated output and isolated guides are available here.
                             messages = deepcopy(messages) + [
                                 {"role": "system", "content": "CORREÇÃO LOCAL DE FORMATO: " + issue +
-                                 " Confira a descrição-guia. Entregue os canais autorizados, sem duplicatas."}
+                                 " Confira a descrição-guia. Entregue somente os canais finais, sem exemplos, instruções ou duplicatas."}
                             ]
                     raise OpenRouterError("Redator descritivo: " + issue)
 
