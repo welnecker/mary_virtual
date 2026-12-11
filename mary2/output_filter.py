@@ -69,20 +69,79 @@ def parse_mary_components(text: str) -> dict[str, str]:
             for key in ("speech", "thought", "action")}
 
 
+# A cena isolada tem protocolo estrito; o parser legado continua flexível.
+_SCENE_MARKER_RE = re.compile(r"(?im)^[ \t]*\[(AÇÃO|ACAO|PENSAMENTO|FALA)\][ \t]*:?[ \t]*")
+_SCENE_PLACEHOLDERS = {
+    "action": {"descrição breve", "descricao breve"},
+    "thought": {"pensamento em primeira pessoa"},
+}
+_SCENE_META_RE = re.compile(
+    r"(?im)^\s*(?:exemplo\s*:|contexto isolado\b|correção local de formato\b|"
+    r"gere (?:exclusivamente|somente|\[)|não escreva falas\b|"
+    r"(?:a )?descrição-guia (?:é soberana|determina)\b|"
+    r"pensamento em primeira pessoa segue\b|nunca escreva pensamento\b|"
+    r"sem_pensamento\b|revise somente os canais\b|"
+    r"confira (?:integralmente os guias|a descrição-guia)\b)"
+)
+
+
 def parse_isolated_scene(text: str, *, thought_disabled: bool = False) -> dict[str, str]:
-    """Deduplicate exact repeated blocks, without rewriting authorial content."""
-    parts = {"action": [], "thought": [], "speech": []}
-    seen = set()
-    for channel, value in parse_mary_segments(text):
-        key = (channel, re.sub(r"\s+", " ", value).strip())
-        if key in seen or (channel == "thought" and thought_disabled):
+    """Remove only exact placeholders; reject ambiguous or echoed protocol."""
+    raw = str(text or "").strip()
+    parts = {"action": "", "thought": "", "speech": ""}
+    markers = list(_SCENE_MARKER_RE.finditer(raw))
+    if not markers:
+        if raw:
+            parts["_issue"] = "Resposta descritiva sem canais válidos."
+        return parts
+    prefix = raw[:markers[0].start()].strip()
+    # Permit the observed example preamble only if its first two blocks
+    # are exact placeholders and a real pair follows.
+    placeholder_example = False
+    seen = {"action": [], "thought": [], "speech": []}
+    removed = []
+    for index, marker in enumerate(markers):
+        end = markers[index + 1].start() if index + 1 < len(markers) else len(raw)
+        value = raw[marker.end():end].strip()
+        kind = marker.group(1).upper()
+        channel = "speech" if kind == "FALA" else "thought" if kind == "PENSAMENTO" else "action"
+        if _COMPONENT_RE.search(value) or _SCENE_META_RE.search(value):
+            parts["_issue"] = "Instrução ou marcador interno ecoado na cena isolada."
+        if channel == "speech":
+            parts["_issue"] = "O canal descritivo retornou fala indevida."
+        if not value:
             continue
-        seen.add(key)
-        parts[channel].append(value)
-    return {channel: "\n".join(values) for channel, values in parts.items()}
+        if value.casefold().rstrip(".").strip() in _SCENE_PLACEHOLDERS.get(channel, set()):
+            removed.append((index, channel))
+            continue
+        if _DIALOGUE_LINE_RE.search(value):
+            parts["_issue"] = "O canal descritivo retornou fala indevida."
+        if channel == "thought" and thought_disabled:
+            continue
+        normalized = re.sub(r"\s+", " ", value).strip()
+        if normalized not in [re.sub(r"\s+", " ", v).strip() for v in seen[channel]]:
+            seen[channel].append(value)
+    placeholder_example = (
+        removed[:2] == [(0, "action"), (1, "thought")]
+        and len(markers) >= 4 and bool(seen["action"]) and bool(seen["thought"])
+        and bool(re.search(r"(?i)\bexemplo\s*:\s*$", prefix))
+        and not _COMPONENT_RE.search(prefix)
+        and not _SCENE_META_RE.search(re.sub(r"(?i)exemplo\s*:\s*$", "", prefix))
+    )
+    if prefix and not placeholder_example:
+        parts["_issue"] = "Prefácio ou instrução fora dos canais descritivos."
+    for channel, values in seen.items():
+        if len(values) > 1:
+            parts["_issue"] = "Blocos descritivos distintos e duplicados."
+        parts[channel] = values[0] if values else ""
+    if removed and not (parts["action"] or parts["thought"]):
+        parts["_issue"] = "A cena contém apenas placeholders de formato."
+    return parts
 
 
 def isolated_scene_issue(parts: dict, *, action_required: bool) -> str:
+    if parts.get("_issue"):
+        return parts["_issue"]
     if parts.get("speech"):
         return "O canal descritivo retornou fala indevida."
     if action_required and not parts.get("action", "").strip():
