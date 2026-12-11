@@ -5,7 +5,7 @@ import json
 import os
 
 from openrouter_client import OpenRouterError
-from output_filter import direct_output_issue, looks_like_action_narration, parse_mary_components, sanitize_mary_output
+from output_filter import direct_output_issue, looks_like_action_narration, parse_mary_components, sanitize_mary_output, parse_mary_segments, render_mary_segments, trim_ordered_speech_tail
 from token_usage import budget_status
 
 MAX_NARRATIVE_CORRECTIONS = 2
@@ -25,7 +25,7 @@ def _render(parts):
     )
 
 
-def validate_and_repair(original, *, validate, correct, audit, thought_disabled=False, speech_required=False, trim_speech=None):
+def validate_and_repair(original, *, validate, correct, audit, thought_disabled=False, speech_required=False, trim_speech=None, ordered=False):
     """Return the approved raw candidate and evaluation, or raise before publication."""
     raw = original
     targets = set()
@@ -38,6 +38,8 @@ def validate_and_repair(original, *, validate, correct, audit, thought_disabled=
     patch_issue = ""
     corrections = _limit("MAX_NARRATIVE_CORRECTIONS", MAX_NARRATIVE_CORRECTIONS)
     for attempt in range(corrections + 1):
+        if ordered and thought_disabled:
+            raw = render_mary_segments((c, t) for c, t in parse_mary_segments(raw) if c != "thought")
         parts = parse_mary_components(raw)
         if thought_disabled:
             parts["thought"] = ""
@@ -56,12 +58,13 @@ def validate_and_repair(original, *, validate, correct, audit, thought_disabled=
             trimmed = trim_speech(parts["speech"])
             if trimmed != parts["speech"]:
                 parts["speech"] = trimmed
-                raw = _render(parts)
-                speech = sanitize_mary_output(trimmed)
+                raw = trim_ordered_speech_tail(raw, trimmed) if ordered else _render(parts)
+                parts = parse_mary_components(raw)
+                speech = sanitize_mary_output(parts["speech"])
                 audit("LOCAL_TAIL_TRIMMED", attempt, raw, {
                     "missing": "Participação verbal excedente ao final removida localmente; restante ainda sujeito ao Diretor."
                 }, {"speech"})
-        key = (parts["action"], speech, parts["thought"])
+        key = render_mary_segments(parse_mary_segments(raw)) if ordered else (parts["action"], speech, parts["thought"])
 
         if issue:
             if not invalid_patch:
@@ -74,6 +77,8 @@ def validate_and_repair(original, *, validate, correct, audit, thought_disabled=
                 break
         else:
             checked.add(key)
+            if ordered:
+                parts["ordered_narrative"] = render_mary_segments(parse_mary_segments(raw))
             try:
                 result = validate(parts, speech, previous=previous)
             except OpenRouterError as exc:
@@ -124,6 +129,11 @@ def validate_and_repair(original, *, validate, correct, audit, thought_disabled=
             "Inclua o bloco inteiro de cada canal solicitado. Diagnóstico: "
             + json.dumps(feedback, ensure_ascii=False)
         )
+        if ordered:
+            prompt = (f"Corrija somente {labels}, mas devolva a narrativa COMPLETA com todos os marcadores "
+                      "intercalados na ordem causal. Preserve literalmente os canais não solicitados; "
+                      "ações excedentes podem ser removidas. Não execute intenções futuras. Diagnóstico: "
+                      + json.dumps(feedback, ensure_ascii=False))
         try:
             replacement = correct(raw, prompt)
         except OpenRouterError as exc:
@@ -138,6 +148,13 @@ def validate_and_repair(original, *, validate, correct, audit, thought_disabled=
                 break
             continue
         updates = parse_mary_components(replacement)
+        if ordered:
+            if any(updates[c] != parts[c] for c in _LABELS if c not in targets):
+                patch_issue = "Correção alterou canal não solicitado; preserve seu conteúdo literal e a sequência."
+                audit("LOCAL_REJECTED", attempt + 1, replacement, {"missing": patch_issue}, targets)
+                continue
+            raw = render_mary_segments(parse_mary_segments(replacement))
+            continue
         # Empty/missing channels in a patch cannot erase the previous response.
         # Only supplied target channels are copied into the candidate.
         raw = _render({

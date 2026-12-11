@@ -133,7 +133,7 @@ from funnel_script import (
 )
 from openrouter_client import OpenRouterError, chat
 from token_usage import begin_turn, budget_status, update_line_order, _app_commit
-from output_filter import looks_like_action_narration, parse_mary_response, parse_mary_components, sanitize_mary_output, format_dialogue_paragraphs
+from output_filter import looks_like_action_narration, parse_mary_response, parse_mary_components, sanitize_mary_output, format_dialogue_paragraphs, parse_mary_segments, render_mary_segments
 from user_understanding_audit import (
     analyze_user_understanding,
     save_user_understanding_audit,
@@ -338,6 +338,26 @@ def _render_scene_action(text: str, sounds=None) -> None:
         unsafe_allow_html=True,
     )
 
+
+
+def _render_ordered_record(record):
+    raw = record.get("ordered_narrative", "")
+    if not raw:
+        if record.get("mary_action"):
+            _render_scene_action(record["mary_action"], record.get("inline_sounds"))
+        with st.chat_message("assistant"):
+            if record.get("mary_intent"):
+                _render_mary_thought(record["mary_intent"])
+            st.markdown(_mary_display_text(record["mary_text"], record.get("inline_sounds")))
+        return
+    for channel, value in parse_mary_segments(raw):
+        if channel == "action":
+            _render_scene_action(value, record.get("inline_sounds"))
+        elif channel == "thought":
+            _render_mary_thought(value)
+        elif channel == "speech":
+            with st.chat_message("assistant"):
+                st.markdown(_mary_display_text(value, record.get("inline_sounds")))
 
 
 def _direct_auto_retry_key(chapter_id: str, instance_id: str, order: int) -> str:
@@ -2403,19 +2423,9 @@ for record in st.session_state.turn_records:
             except (OSError, ValueError) as exc:
                 _LOG.warning("Imagem de cena inválida %s: %s", scene_image.name, exc)
         with text_col:
-            if record.get("mary_action"):
-                _render_scene_action(record["mary_action"], record.get("inline_sounds"))
-            with st.chat_message("assistant"):
-                if record.get("mary_intent"):
-                    _render_mary_thought(record["mary_intent"])
-                st.markdown(_mary_display_text(record["mary_text"], record.get("inline_sounds")))
+            _render_ordered_record(record)
     else:
-        if record.get("mary_action"):
-            _render_scene_action(record["mary_action"], record.get("inline_sounds"))
-        with st.chat_message("assistant"):
-            if record.get("mary_intent"):
-                _render_mary_thought(record["mary_intent"])
-            st.markdown(_mary_display_text(record["mary_text"], record.get("inline_sounds")))
+        _render_ordered_record(record)
 
 
 if not st.session_state.turn_records:
@@ -3950,6 +3960,7 @@ if user_text:
                         user_text=dialogue_text, user_scene_direction=scene_direction,
                         line_dialogue=list(direct_state.get("line_dialogue", []) or []),
                         previous_published=previous_segment,
+                        ordered_narrative=parts.get("ordered_narrative", ""),
                         **options,
                     )
 
@@ -4016,7 +4027,7 @@ if user_text:
 
                 raw_answer, direct_validation = validate_and_repair(
                     raw_answer, validate=_validate_candidate, correct=_correct_candidate,
-                    audit=_audit_candidate, thought_disabled=thought_disabled,
+                    audit=_audit_candidate, thought_disabled=thought_disabled, ordered=True,
                     trim_speech=(lambda speech: trim_authorial_speech_tail(direct_row, speech))
                     if direct_row.get("_authorial_choices") else None,
                 )
@@ -4459,6 +4470,7 @@ if user_text:
             "caption": caption,
             "direction": scene_direction,
             "mary_action": direct_action_text if script_mode == "direct_sheet" else str(scene.get("mary_action", "") or "").strip(),
+            "ordered_narrative": render_mary_segments((c, sanitize_mary_output(t) if c == "speech" else t) for c, t in parse_mary_segments(raw_answer) if not (c == "thought" and thought_disabled)) if script_mode == "direct_sheet" else "",
             "inline_sounds": inline_sounds_from_guide(direct_row.get("speech_guide", "")) if script_mode == "direct_sheet" else [],
             "hook_resolution": str(scene.get("hook_resolution", "") or "").strip(),
             "mary_intent": mary_intent,

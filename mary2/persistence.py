@@ -95,6 +95,7 @@ INTERACTION_HEADERS = [
     "image_order",
     "image_hurt",
     "inline_sounds_json",
+    "ordered_narrative",
 ]
 
 
@@ -951,6 +952,7 @@ def save_turn(
             int(turn_record.get("image_order", 0) or 0),
             "TRUE" if turn_record.get("image_hurt", False) else "FALSE",
             json.dumps(turn_record.get("inline_sounds") or [], ensure_ascii=False),
+            turn_record.get("ordered_narrative", ""),
         ],
         value_input_option="RAW",
     )
@@ -1570,6 +1572,7 @@ def load_latest_run(
             "image_order": int(item.get("image_order", 0) or 0),
             "image_hurt": str(item.get("image_hurt", "") or "").strip().upper() in {"TRUE", "1"},
             "inline_sounds": _decode_inline_sounds(item.get("inline_sounds_json")),
+            "ordered_narrative": str(item.get("ordered_narrative", "") or ""),
         }
         turn_records.append(record)
 

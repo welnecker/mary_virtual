@@ -23,7 +23,7 @@ _DIALOGUE_LINE_RE = re.compile(
 
 
 
-def parse_mary_components(text: str) -> dict[str, str]:
+def parse_mary_segments(text: str) -> list[tuple[str, str]]:
     """Extrai blocos opcionais sem perder acoes nem exigir pensamento.
 
     Mantem compatibilidade com respostas antigas sem marcadores.
@@ -31,12 +31,10 @@ def parse_mary_components(text: str) -> dict[str, str]:
     # O modelo pode ecoar §SOM§; estes símbolos são marcadores editoriais,
     # não fazem parte do texto exibido nem do conteúdo enviado ao Diretor.
     value = re.sub(r"§([^§\r\n]{1,80})§", r"\1", str(text or "")).strip()
-    parts = {"speech": "", "thought": "", "action": ""}
     markers = list(_COMPONENT_RE.finditer(value))
     if not markers:
-        parts["speech"] = value
-        return parts
-    chunks = {"speech": [], "thought": [], "action": []}
+        return [("speech", value)] if value else []
+    segments = []
     # Se o modelo usou canais explícitos, qualquer prefácio fora deles
     # é metatexto não confiável (instruções ecoadas, comentários técnicos).
     # Nunca o converta automaticamente em FALA. A compatibilidade legada
@@ -57,12 +55,49 @@ def parse_mary_components(text: str) -> dict[str, str]:
                 action_text = text_part[:speaker_start.start()].strip()
                 dialogue_text = text_part[speaker_start.start():].strip()
                 if action_text:
-                    chunks["action"].append(action_text)
+                    segments.append(("action", action_text))
                 if dialogue_text:
-                    chunks["speech"].append(dialogue_text)
+                    segments.append(("speech", dialogue_text))
                 continue
-        chunks[key].append(text_part)
-    return {key: "\n".join(chunks[key]).strip() for key in chunks}
+        segments.append((key, text_part))
+    return segments
+
+
+def parse_mary_components(text: str) -> dict[str, str]:
+    segments = parse_mary_segments(text)
+    return {key: "\n".join(value for channel, value in segments if channel == key).strip()
+            for key in ("speech", "thought", "action")}
+
+
+def render_mary_segments(segments) -> str:
+    labels = {"action": "AÇÃO", "speech": "FALA", "thought": "PENSAMENTO"}
+    return "\n\n".join(f"[{labels[channel]}]\n{value}" for channel, value in segments if value)
+
+
+def trim_ordered_speech_tail(raw: str, trimmed: str) -> str:
+    """Preserve segments up to the first excess utterance, including prior actions."""
+    full = parse_mary_components(raw)["speech"]
+    if trimmed == full or not trimmed or not full.startswith(trimmed):
+        return raw
+    remaining = len(trimmed)
+    result = []
+    seen_speech = False
+    for channel, value in parse_mary_segments(raw):
+        if channel != "speech":
+            result.append((channel, value))
+            continue
+        if seen_speech:
+            remaining -= 1
+        seen_speech = True
+        if remaining <= 0:
+            break
+        if remaining < len(value):
+            result.append((channel, value[:remaining].rstrip()))
+            break
+        result.append((channel, value))
+        remaining -= len(value)
+    return render_mary_segments(result)
+
 
 
 def parse_mary_response(text: str) -> tuple[str, str]:

@@ -347,21 +347,22 @@ def previous_published_segment(records: list[dict], chapter_instance_id: str,
     return ""
 
 
-def _temporal_contract_example(positional: bool) -> str:
+def _temporal_contract_example(positional: bool, ordered: bool = False) -> str:
     if not positional:
         return ""
     return '"causalidade_temporal":' + json.dumps({
         "thought": {"ok": True, "problema": "", "trecho": ""},
         "speech": {"ok": True, "problema": "", "trecho": ""},
+        **({"action": {"ok": True, "problema": "", "trecho": ""}} if ordered else {}),
     }, ensure_ascii=False, separators=(",", ":")) + ","
 
 
-def _check_temporal_report(positional: bool, report, thought: str, speech: str) -> tuple[dict, list[str]]:
+def _check_temporal_report(positional: bool, report, thought: str, speech: str, action: str = "", ordered: bool = False) -> tuple[dict, list[str]]:
     """Parecer independente sobre antecipação; nunca transforma emoção em causalidade."""
     if not positional:
         return {}, []
     result, technical = {}, []
-    for channel, content in (("thought", thought), ("speech", speech)):
+    for channel, content in (("thought", thought), ("speech", speech), *((("action", action),) if ordered else ())):
         if not _clean(content):
             result[channel] = {"ok": True, "issue": "", "excerpt": ""}
             continue
@@ -470,6 +471,7 @@ def validate_direct_semantic_turn(
     previous=None,
     technical_feedback: str = "",
     previous_published: str = "",
+    ordered_narrative: str = "",
 ) -> dict:
     """Valida em uma só chamada: finalidade da linha + consistência factual dura."""
     obligation = interpretation.get("user_obligation", {}) if isinstance(interpretation, dict) else {}
@@ -680,6 +682,7 @@ def validate_direct_semantic_turn(
            "validada. Se contradisser esse estado, marque coerencia_conversacional.ok=false "
            "e indique a correção. Motivo original: "
            + _clean(row.get("emotional_conflict_reason")) if row.get("emotional_loop_active") else "")
+        + ("\n\nSEQUÊNCIA NARRATIVA REAL (ordem de exibição e execução)\n" + ordered_narrative if ordered_narrative else "")
         + "\n\nTAREFA — avalie os critérios separadamente, sem reescrever Mary.\n"
         + (
             "A) INTERPRETAR: a palavra é seletor, não fala obrigatória. Verifique se Mary interpreta a linha e sua direção autoral sem exigir palavras literais. Registre em objetivos_guia apenas 'interpretar a situação local'. "
@@ -706,6 +709,7 @@ def validate_direct_semantic_turn(
             "nem penalize a revelação na própria fala que a introduz. "
             if positional else ""
         )
+        + ("CONTROLE DE AÇÕES: julgue a sequência narrativa real. A DESCRIÇÃO-GUIA limita a missão física; permita somente transições indispensáveis e eventos explicitamente realizados na fala-guia ou entrada real. Pedido, convite, plano e promessa não autorizam execução nem preparação física. Reprove ação antecipada, desnecessária ou duplicada em causalidade_temporal.action (ok=false, problema e trecho literal de AÇÃO); preserve as ações obrigatórias e a liberdade verbal. " if ordered_narrative and positional else "")
         + "B1) PENSAMENTO: compare [PENSAMENTO], quando existir, com o PENSAMENTO-GUIA ORIGINAL. Avalie a fidelidade à motivação, emoção, atitude e perspectiva autorais, sem exigir palavras literais ou repetição de frases. Não exija [PENSAMENTO] quando ele estiver ausente, mesmo que exista PENSAMENTO-GUIA. Não transforme orientação emocional em gesto ou fala obrigatória. Se o pensamento abre a resposta, julgue-o no INSTANTE INICIAL da linha, antes das novas falas e ações dessa própria resposta. Não aceite como lembrança de fato consumado o que Silvia só dirá depois, nem conclusão de decisão ainda não tomada. Mary pode imaginar, desejar ou planejar possibilidades sem tratá-las como fatos já ocorridos. Só marque pensamento_autoral.ok=false quando houver CONTRADIÇÃO SEMÂNTICA MATERIAL, inclusive antecipação factual intraturno; mera nuance, espontaneidade ou intensidade compatível não é contradição. Em caso de conflito, descreva o trecho real e sugira reparar apenas o pensamento, preservando os acontecimentos. Se não houver pensamento ou guia, devolva pensamento_autoral.ok=true e avaliado=false. "
         + "C) CONTINUIDADE: Mary deve responder ao sentido da entrada atual, preservando interlocutor, autoria de ações, sujeito, destinatário e posição física. Memória instantânea define a cena atual; memória contextual fornece fatos pertinentes, sem criar missões nem tornar eventos passados ou futuros presentes. Corrija interpretações semânticas incompatíveis com fatos explícitos. "
         + "C1) PARTICIPANTES E EVIDÊNCIA: identifique separadamente quem fala, para quem, quem é citado e quem pratica/recebe cada ação. O usuário pode trocar de personagem entre turnos. Se a resposta de Mary declarar uma ação física de terceiros, exija suporte na fala literal, na encenação ou nos fatos confirmados; uma hipótese do módulo de compreensão ou uma fala equivocada anterior de Mary NÃO comprovam a ação. Se Mary for questionada sobre uma interpretação anterior sem base, aceite esclarecimento ou correção, nunca novos detalhes inventados para defendê-la. Marque coerencia_conversacional.ok=false quando houver transferência de agente/alvo ou acontecimento concreto não sustentado. Não reprove brincadeiras claramente figuradas nem exija certeza impossível em falas genuinamente ambíguas. "
@@ -727,7 +731,7 @@ def validate_direct_semantic_turn(
         "\"cena_atual\":{\"cumprida\":true,\"acao_fisica_obrigatoria\":false,\"acontecimento\":\"\",\"evidencia\":\"\",\"faltou\":\"\"},"
         "\"acoes_autorais\":[{\"id\":\"acao_1\",\"acao\":\"\",\"cumprida\":true,\"evidencia\":\"\"}],"
         + _objective_contract_example(positional, expected_moves)
-        + _temporal_contract_example(positional)
+        + _temporal_contract_example(positional, bool(ordered_narrative))
         + "\"contradicao_dura\":{\"existe\":false,\"fato_autoritativo\":\"\",\"trecho_mary\":\"\",\"correcao\":\"\"},"
         "\"violacao_revelacao\":{\"existe\":false,\"conteudo_reservado\":\"\",\"trecho_mary\":\"\",\"correcao\":\"\"},"
         "\"cumpriu\":true,\"faltou\":\"\",\"motivo\":\"\"}."
@@ -1048,7 +1052,7 @@ def validate_direct_semantic_turn(
     scene_completion["dialogue_sequence"] = dialogue_validation
 
     temporal_report, temporal_technical = _check_temporal_report(
-        positional, parsed.get("causalidade_temporal"), mary_thought, mary_text
+        positional, parsed.get("causalidade_temporal"), mary_thought, mary_text, mary_action, bool(ordered_narrative)
     )
     temporal_ok = all(item["ok"] for item in temporal_report.values())
     required_objectives = [item for item in normalized_objectives if not item["optional"]]

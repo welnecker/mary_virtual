@@ -1258,9 +1258,11 @@ def build_direct_writer_prompt(
         )
         + "CANAIS: [FALA] contém diálogo; identifique cada personagem que fale com Nome:. "
         "[AÇÃO] é registro breve, não narração integral da cena: execute somente gestos da DESCRIÇÃO-GUIA "
-        "e o mínimo necessário para concretizar ações assumidas na FALA-GUIA. "
+        "e somente transições indispensáveis ou ações explicitamente realizadas na FALA-GUIA. "
+        "Pedido, convite, proposta, promessa, plano ou intenção verbal NÃO autorizam execução física nem preparação para ela. "
+        "Não converta fatos de ambientação em descrição gratuita. Não duplique em [AÇÃO] acontecimentos já expressos na fala ou no som. "
         "Evite microgestos, adjetivos de clima, sensações, explicações e ações futuras. "
-        "Não descreva antes o que será decidido ou dito em [FALA]. "
+        "Intercale apenas ações indispensáveis no instante em que ocorrem; encerre na fronteira autoral. "
         + ("Nesta linha [PENSAMENTO] está DESATIVADO; emita somente os canais aplicáveis. "
            if thought_disabled else
            "[PENSAMENTO] é opcional, em primeira pessoa, orientado pelo PENSAMENTO-GUIA; "
@@ -1361,7 +1363,7 @@ def build_direct_correction_messages(
         "Preserve as partes coerentes e a voz natural dos personagens. Os guias são soberanos; "
         "memórias e conversa publicada são contexto, não novas tarefas. FATOS_RELEVANTES, quando presente, "
         "é memória anterior à linha: preserve quem conhece cada fato e não trate intenções como ações realizadas. "
-        "Apoio semântico é secundário. "
+        "Apoio semântico é secundário. Descrição-guia limita a missão física; propostas, planos e pedidos não autorizam execução ou preparação física. Evite duplicar fala em ação. "
         "A candidata não é fato publicado. Não invente fatos, nem antecipe linhas ou conhecimento: "
         "a FALA-GUIA é sequência temporal; cada personagem só conhece uma informação após sua revelação. "
         "Respeite REVELAÇÃO, PROMPT NEGATIVO, limites físicos e emocionais. "
