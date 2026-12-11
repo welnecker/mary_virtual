@@ -6,7 +6,7 @@ import time
 from copy import deepcopy
 from typing import Any
 
-import gspread
+from persistence import read_authorial_values
 
 from openrouter_client import chat
 
@@ -382,11 +382,10 @@ def load_direct_script_catalog(
     if not _clean(spreadsheet_id):
         raise ValueError("spreadsheet_id ausente para catálogo de roteiros")
 
-    client = gspread.service_account_from_dict(service_account_info)
-    worksheet = client.open_by_key(_clean(spreadsheet_id)).worksheet(
-        _clean(worksheet_name) or "MINHA_SUGESTAO"
+    values = read_authorial_values(
+        service_account_info=service_account_info, spreadsheet_id=_clean(spreadsheet_id),
+        worksheet_name=_clean(worksheet_name) or "MINHA_SUGESTAO",
     )
-    values = worksheet.get_all_values()
     if not values:
         return []
 
@@ -467,9 +466,10 @@ def load_direct_info_board(
     """Quadro exclusivamente visual para o jogador; nunca integra prompts."""
     if not service_account_info or not _clean(spreadsheet_id) or not _clean(script_name):
         return ""
-    client = gspread.service_account_from_dict(service_account_info)
-    worksheet = client.open_by_key(_clean(spreadsheet_id)).worksheet("QUADROS_INFORMATIVOS")
-    values = worksheet.get_all_values()
+    values = read_authorial_values(
+        service_account_info=service_account_info, spreadsheet_id=_clean(spreadsheet_id),
+        worksheet_name="QUADROS_INFORMATIVOS",
+    )
     if not values:
         return ""
     headers = [_clean(x).casefold() for x in values[0]]
@@ -521,11 +521,10 @@ def load_direct_script_rows(
     if not _clean(spreadsheet_id):
         raise ValueError("spreadsheet_id ausente para roteiro direto")
 
-    client = gspread.service_account_from_dict(service_account_info)
-    worksheet = client.open_by_key(_clean(spreadsheet_id)).worksheet(
-        _clean(worksheet_name) or "MINHA_SUGESTAO"
+    values = read_authorial_values(
+        service_account_info=service_account_info, spreadsheet_id=_clean(spreadsheet_id),
+        worksheet_name=_clean(worksheet_name) or "MINHA_SUGESTAO",
     )
-    values = worksheet.get_all_values()
     if not values:
         return []
 

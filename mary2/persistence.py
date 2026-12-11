@@ -5,11 +5,14 @@ import logging
 from copy import deepcopy
 from functools import lru_cache, wraps
 from threading import RLock
-from time import monotonic
+from time import monotonic, sleep
+from collections import deque
+from random import uniform
 from datetime import datetime, timezone
 from uuid import uuid4
 
 import gspread
+from gspread.http_client import HTTPClient
 from google.oauth2.service_account import Credentials
 
 
@@ -343,6 +346,54 @@ class PersistenceError(RuntimeError):
 _CACHE_LOCK = RLock()
 _LOG = logging.getLogger(__name__)
 _CHECKPOINT_TTL = 30.0
+_AUTHORIAL_TTL = 8.0
+_READ_LIMIT = 45
+_READ_WINDOW = 60.0
+_READ_LOCK = RLock()
+_READ_TIMES = deque()
+_READ_COOLDOWN = 0.0
+
+
+def _reserve_read():
+    """Process-wide conservative sliding-window limit."""
+    while True:
+        with _READ_LOCK:
+            now = monotonic()
+            while _READ_TIMES and now - _READ_TIMES[0] >= _READ_WINDOW:
+                _READ_TIMES.popleft()
+            quota_delay = (_READ_TIMES[0] + _READ_WINDOW - now
+                           if len(_READ_TIMES) >= _READ_LIMIT else 0.0)
+            delay = max(quota_delay, _READ_COOLDOWN - now)
+            if delay <= 0:
+                _READ_TIMES.append(now)
+                return
+        sleep(delay + 0.05)
+
+
+class QuotaAwareHTTPClient(HTTPClient):
+    """Retry only safe reads; do not replay append/update writes."""
+    def request(self, method, endpoint, *args, **kwargs):
+        global _READ_COOLDOWN
+        if str(method).lower() != "get":
+            return super().request(method, endpoint, *args, **kwargs)
+        for attempt in range(4):
+            _reserve_read()
+            try:
+                return super().request(method, endpoint, *args, **kwargs)
+            except gspread.exceptions.APIError as exc:
+                if getattr(exc, "code", None) != 429:
+                    raise
+                retry_after = getattr(getattr(exc, "response", None), "headers", {}).get("Retry-After", "")
+                try:
+                    delay = max(2 ** (attempt + 1), min(60.0, float(retry_after)))
+                except (TypeError, ValueError):
+                    delay = 2 ** (attempt + 1)
+                delay += uniform(0.0, 0.5)
+                with _READ_LOCK:
+                    _READ_COOLDOWN = max(_READ_COOLDOWN, monotonic() + delay)
+                _LOG.warning("MARY_SHEETS_READ_QUOTA attempt=%s cooldown=%.1fs", attempt + 1, delay)
+                if attempt == 3:
+                    raise
 
 
 def _serialized_cache(func):
@@ -398,7 +449,7 @@ def _client(service_account_info: dict):
     # Não depende da Google Drive API.
     scopes = ["https://www.googleapis.com/auth/spreadsheets"]
     creds = Credentials.from_service_account_info(service_account_info, scopes=scopes)
-    return gspread.authorize(creds)
+    return gspread.authorize(creds, http_client=QuotaAwareHTTPClient)
 
 
 def open_or_create_book(
@@ -424,6 +475,32 @@ def open_or_create_book(
         return _open_book(json.dumps(service_account_info, sort_keys=True), spreadsheet_id.strip())
 
 
+def read_authorial_values(*, service_account_info: dict, spreadsheet_id: str, worksheet_name: str):
+    """Share one short-lived source snapshot between catalog, navigation and writer."""
+    book = open_or_create_book(service_account_info=service_account_info, spreadsheet_id=spreadsheet_id)
+    with _CACHE_LOCK:
+        cache = getattr(book, "_mary_authorial_values", {})
+        entry = cache.get(worksheet_name)
+        if entry is not None and monotonic() - entry[0] < _AUTHORIAL_TTL:
+            return deepcopy(entry[1])
+        quoted = "'" + worksheet_name.replace("'", "''") + "'"
+        values = book.values_get(quoted).get("values", [])
+        cache[worksheet_name] = (monotonic(), deepcopy(values))
+        book._mary_authorial_values = cache
+        return values
+
+
+def _worksheet_by_title(book, title):
+    # One metadata fetch for all existing tabs, rather than one per audit.
+    mapping = getattr(book, "_mary_sheet_by_title", None)
+    if mapping is None or title not in mapping:
+        mapping = {ws.title: ws for ws in book.worksheets()}
+        book._mary_sheet_by_title = mapping
+    if title not in mapping:
+        raise gspread.WorksheetNotFound(title)
+    return mapping[title]
+
+
 def _ensure_worksheet(book, title: str, headers: list[str]):
     with _CACHE_LOCK:
         cache = getattr(book, "_mary_worksheets", {})
@@ -436,7 +513,7 @@ def _ensure_worksheet(book, title: str, headers: list[str]):
 
 def _validate_worksheet(book, title: str, headers: list[str]):
     try:
-        ws = book.worksheet(title)
+        ws = _worksheet_by_title(book, title)
     except gspread.WorksheetNotFound:
         # Reaproveita a aba vazia padrão na primeira criação.
         worksheets = book.worksheets()
@@ -449,6 +526,7 @@ def _validate_worksheet(book, title: str, headers: list[str]):
             ws.update_title(title)
         else:
             ws = book.add_worksheet(title=title, rows=1000, cols=max(len(headers), 10))
+        book._mary_sheet_by_title = {}
 
     if int(getattr(ws, "col_count", 0) or 0) < len(headers):
         ws.resize(cols=len(headers))
@@ -503,16 +581,7 @@ def ensure_schema(
     )
     _ensure_worksheet(book, RUNS_SHEET, RUN_HEADERS)
     _ensure_worksheet(book, INTERACTIONS_SHEET, INTERACTION_HEADERS)
-    _ensure_worksheet(book, DIRECTOR_AUDIT_SHEET, DIRECTOR_AUDIT_HEADERS)
-    _ensure_worksheet(book, MODEL_AUDIT_SHEET, MODEL_AUDIT_HEADERS)
-    _ensure_worksheet(book, TOKEN_USAGE_AUDIT_SHEET, TOKEN_USAGE_HEADERS)
-    _ensure_worksheet(book, FUNNEL_AUDIT_SHEET, FUNNEL_AUDIT_HEADERS)
-    _ensure_worksheet(book, BLOCK_AUDIT_SHEET, BLOCK_AUDIT_HEADERS)
-    _ensure_worksheet(book, DIRECT_SCRIPT_AUDIT_SHEET, DIRECT_SCRIPT_AUDIT_HEADERS)
-    _ensure_worksheet(book, DIRECTOR_VALIDATION_AUDIT_SHEET, DIRECTOR_VALIDATION_AUDIT_HEADERS)
-    _ensure_worksheet(book, FUNNEL_REJECTIONS_SHEET, FUNNEL_REJECTION_HEADERS)
-    _ensure_worksheet(book, CHECKPOINTS_SHEET, CHECKPOINT_HEADERS)
-    _ensure_worksheet(book, BRANCHES_SHEET, BRANCH_HEADERS)
+    # Audit/checkpoint tabs are validated lazily by their own writers/readers.
     return {
         "spreadsheet_id": book.id,
         "spreadsheet_title": book.title,
@@ -771,10 +840,9 @@ def create_run(
     )
 
     # Append first: failure to create must not archive the previous run.
-    refreshed = ws.get_all_records()
-    _remember_run_rows(ws, refreshed)
+    _remember_run_rows(ws, rows)
     updates = [{"range": f"C{index}", "values": [["archived"]]}
-               for index, item in enumerate(refreshed, start=2)
+               for index, item in enumerate(rows, start=2)
                if str(item.get("run_id", "")) in previous_ids
                and str(item.get("status", "")) == "active"]
     if updates:

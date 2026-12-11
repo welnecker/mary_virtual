@@ -1054,15 +1054,14 @@ def apply_pending_auto_transition(persistence: dict | None) -> bool:
     return True
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=8, show_spinner=False)
 def _cached_direct_script_rows(
     spreadsheet_id: str,
     worksheet: str,
     script_name: str,
     _service_account_info: dict,
 ) -> list[dict]:
-    # Uma leitura por roteiro/planilha a cada 5 minutos, não por rerun,
-    # mudança de input ou etapa do pipeline.
+    # Short snapshot shared by the source reader; no global cache invalidation.
     return load_direct_script_rows(
         service_account_info=_service_account_info,
         spreadsheet_id=spreadsheet_id,
@@ -1090,17 +1089,17 @@ def _direct_script_rows(
         )
 
     if force_refresh:
-        # A interface usa cache para evitar leituras em cada rerun. No
-        # processamento real de uma interação, descarte a fotografia antiga:
-        # novas linhas de roteiro precisam ser reconhecidas imediatamente.
-        _cached_direct_script_rows.clear()
-
-    rows = deepcopy(_cached_direct_script_rows(
-        persistence["spreadsheet_id"],
-        worksheet,
-        script_name,
-        persistence["service_account_info"],
-    ))
+        # Active turns bypass the UI cache, but share the bounded source snapshot.
+        rows = load_direct_script_rows(
+            service_account_info=persistence["service_account_info"],
+            spreadsheet_id=persistence["spreadsheet_id"],
+            worksheet_name=worksheet, script_name=script_name,
+        )
+    else:
+        rows = deepcopy(_cached_direct_script_rows(
+            persistence["spreadsheet_id"], worksheet, script_name,
+            persistence["service_account_info"],
+        ))
     if not rows:
         raise PersistenceError(
             f"Nenhuma linha do roteiro {script_name!r} foi encontrada em {worksheet!r}."

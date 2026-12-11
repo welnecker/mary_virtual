@@ -17,7 +17,7 @@ import re
 import json
 from typing import Any
 import requests
-import gspread
+from persistence import open_or_create_book, _ensure_worksheet
 import streamlit as st
 
 from direct_script import (
@@ -69,8 +69,8 @@ def _audit_event(
     """Registro técnico best-effort; não grava texto, token, chat_id nem prompts."""
     try:
         creds, spreadsheet_id = _credentials()
-        client = gspread.service_account_from_dict(creds)
-        worksheet = client.open_by_key(spreadsheet_id).worksheet(_AUDIT_TAB)
+        book = open_or_create_book(service_account_info=creds, spreadsheet_id=spreadsheet_id)
+        worksheet = _ensure_worksheet(book, _AUDIT_TAB, _AUDIT_HEADERS)
         story = st.session_state.get("story_state") or {}
         narrative = story.get("narrative") or {}
         values = {
