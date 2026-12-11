@@ -246,3 +246,34 @@ class IsolatedSceneSanitationTests(TestCase):
         parts = parse_isolated_scene(raw)
         self.assertEqual(parts, {"action": "Mary abre a porta.", "thought": "Finalmente.", "speech": ""})
         self.assertFalse(isolated_scene_issue(parts, action_required=True))
+
+
+class IsolatedPhysicalFeedbackTests(TestCase):
+    def test_only_current_guide_clauses_are_forwarded(self):
+        from generation_guard import isolated_authorial_pending
+        feedback = {"missing_authorial_actions": [
+            "Elas brindam ao início do cruzeiro", "Mary abre a mala",
+        ], "pendência": "FALA-GUIA: informação futura"}
+        guide = "Silvia serve as taças. Elas brindam ao início do cruzeiro."
+        self.assertEqual(isolated_authorial_pending(feedback, guide),
+                         ["Elas brindam ao início do cruzeiro"])
+
+    def test_guard_transmits_pending_action_and_preserves_other_channels(self):
+        from generation_guard import isolated_authorial_pending
+        original = ("[AÇÃO]\nSilvia ergue sua taça.\n[PENSAMENTO]\nFinalmente.\n"
+                    "[FALA]\nMary: Um brinde!")
+        revised = original.replace("Silvia ergue sua taça.", "As duas brindam.")
+        report = {"fulfilled": False, "failed_components": ["action"],
+                  "missing": "Ações obrigatórias sem comprovação",
+                  "scene_completion": {"authored_action_evaluations": [
+                      {"action": "As duas brindam", "fulfilled": False}]}}
+        validate = Mock(side_effect=[report, {"fulfilled": True}])
+        def correct(candidate, targets, instructions):
+            self.assertEqual(targets, {"action"})
+            self.assertEqual(isolated_authorial_pending(json.loads(instructions),
+                             "As duas brindam."), ["As duas brindam"])
+            return revised
+        result, _ = validate_and_repair(original, validate=validate, correct=Mock(),
+                                       audit=Mock(), ordered=True, isolated_correct=correct)
+        self.assertEqual(result, revised)
+        self.assertEqual(validate.call_count, 2)
