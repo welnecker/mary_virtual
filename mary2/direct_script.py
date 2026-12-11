@@ -1025,6 +1025,47 @@ def authorial_facts_prompt(row: dict) -> str:
     )
 
 
+def build_isolated_scene_messages(*, row, recent_messages=None, user_text="", user_scene_direction="",
+                                  active_interlocutor="", character_name="", handoff_text=""):
+    """Positive allowlist. Never pass the complete row, interpretation or verbal candidate."""
+    automatic = is_automatic_direct_row(row)
+    context = {
+        "descricao_guia": _clean(row.get("action_guide")),
+        "pensamento_guia": "" if is_direct_thought_disabled(row) else _clean(row.get("thought_guide")),
+        "sem_pensamento": is_direct_thought_disabled(row),
+        "estilo": _clean(row.get("style")),
+        "contexto_inicial": _clean(row.get("initial_description")),
+        "ambiente": _clean(row.get("instant_memory")),
+        "memoria_global": _clean(row.get("permanent_memory")),
+        "memoria_fisica": _clean(row.get("physical_memory")),
+        "fatos_anteriores": _clean(row.get("relevant_facts")),
+        "conversa_publicada": authorial_prompt_history(row, recent_messages),
+        "transicao_anterior": _clean(handoff_text),
+        "entrada_real": "" if automatic or is_blocked_direct_row(row) else _clean(user_text),
+        "encenacao_real": "" if automatic or is_blocked_direct_row(row) else _clean(user_scene_direction),
+        "interlocutor": _clean(active_interlocutor),
+        "personagem_usuario": _clean(character_name),
+        "modo_automatico": automatic,
+    }
+    # Revelation policies may themselves spell out a future secret. They remain
+    # with the verbal writer and director, not the isolated scene generator.
+    contract = (
+        "Gere exclusivamente [AÇÃO] e [PENSAMENTO], nesta ordem, em português. "
+        "A DESCRIÇÃO-GUIA é soberana para a cena física: execute todos os acontecimentos "
+        "imediatos autorizados, inclusive de personagens secundários e sujeitos coletivos no modo automático. "
+        "Preserve o agente correto, não invente outras ações nem converta intenções anteriores em fatos. "
+        "Em modo manual/bloqueado não execute ações nem decisões pelo personagem do usuário. "
+        "Contexto e ambiente não criam novas missões; não repita ações passadas. "
+        "Use descrição breve, proporcional e concreta, sem microgestos ou ornamentação desnecessária. "
+        "Pensamento em primeira pessoa segue seu guia e apenas fatos já perceptíveis; sem antecipar diálogo. "
+        "Não escreva falas, sons de diálogo, nem marque [FALA]. "
+        "Se um canal não se aplicar, omita-o; se ambos não se aplicarem, devolva [AÇÃO] vazio. "
+        "Nunca escreva pensamento se sem_pensamento for verdadeiro."
+    )
+    return [{"role": "system", "content": contract + "\n\nCONTEXTO ISOLADO\n" +
+             json.dumps(context, ensure_ascii=False, default=str)}]
+
+
 def build_direct_writer_prompt(
     *,
     row: dict,
@@ -1038,6 +1079,7 @@ def build_direct_writer_prompt(
     active_interlocutor: str = "",
     character_name: str = "",
     handoff_text: str = "",
+    speech_only: bool = False,
 ) -> str:
     """Prompt direto: conversa real + roteiro completo + linha ativa + cânone."""
     if not row:
@@ -1239,8 +1281,8 @@ def build_direct_writer_prompt(
             "Se a ação for condicional e não acontecer, não force sua execução só para produzir o som.\n"
             if inline_sounds else ""
         )
-        + ("Descrição-guia: " + action_guide + "\n" if action_guide else "")
-        + ("Pensamento-guia: SEM PENSAMENTO — não gere [PENSAMENTO] nesta linha.\n"
+        + ("Descrição-guia: " + action_guide + "\n" if action_guide and not speech_only else "")
+        + ("" if speech_only else "Pensamento-guia: SEM PENSAMENTO — não gere [PENSAMENTO] nesta linha.\n"
            if thought_disabled else ("Pensamento-guia: " + thought_guide + "\n" if thought_guide else ""))
         + "Estilo/atitude: " + (_clean(row.get("style")) or "natural") + "\n"
         "Revelação permitida nesta linha: " + (_clean(row.get("revelation_policy")) or "(sem restrição autoral específica)") + "\n\n"
@@ -1255,7 +1297,7 @@ def build_direct_writer_prompt(
             "Em linha manual ou bloqueada, não escreva falas, decisões ou ações pelo personagem "
             "do usuário; em linha bloqueada, Mary toma a iniciativa.\n\n"
         )
-        + "CANAIS: [FALA] contém diálogo; identifique cada personagem que fale com Nome:. "
+        + ("CANAIS: emita somente [FALA], com Nome: em cada participação. Não gere ação, pensamento ou rubrica narrativa; propostas e intenções continuam verbais. Sons autorais permanecem na posição indicada. " if speech_only else "CANAIS: [FALA] contém diálogo; identifique cada personagem que fale com Nome:. "
         "[AÇÃO] é registro breve, não narração integral da cena: execute somente gestos da DESCRIÇÃO-GUIA "
         "e somente transições indispensáveis ou ações explicitamente realizadas na FALA-GUIA. "
         "Pedido, convite, proposta, promessa, plano ou intenção verbal NÃO autorizam execução física nem preparação para ela. "
@@ -1271,7 +1313,7 @@ def build_direct_writer_prompt(
            "deste turno: não narre como já ocorrida a reação posterior de Silvia, uma decisão ainda "
            "não tomada ou acontecimentos que só serão revelados ao longo desta mesma resposta. ")
         + "Não misture os canais. Repita [FALA] ou [AÇÃO] sempre que alternar entre eles; "
-        "não escreva fala de personagem dentro de [AÇÃO]."
+        "não escreva fala de personagem dentro de [AÇÃO].")
     )
 
 

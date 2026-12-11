@@ -11,7 +11,7 @@ from token_usage import budget_status
 MAX_NARRATIVE_CORRECTIONS = 2
 MAX_TECHNICAL_DIRECTOR_RETRIES = 1
 MAX_STAGNANT_CORRECTIONS = 1
-_LABELS = {"action": "AÇÃO", "speech": "FALA", "thought": "PENSAMENTO"}
+_LABELS = {"action": "AÇÃO", "thought": "PENSAMENTO", "speech": "FALA"}
 
 
 def _limit(name, default):
@@ -25,7 +25,7 @@ def _render(parts):
     )
 
 
-def validate_and_repair(original, *, validate, correct, audit, thought_disabled=False, speech_required=False, trim_speech=None, ordered=False):
+def validate_and_repair(original, *, validate, correct, audit, thought_disabled=False, speech_required=False, trim_speech=None, ordered=False, isolated_correct=None):
     """Return the approved raw candidate and evaluation, or raise before publication."""
     raw = original
     targets = set()
@@ -58,7 +58,7 @@ def validate_and_repair(original, *, validate, correct, audit, thought_disabled=
             trimmed = trim_speech(parts["speech"])
             if trimmed != parts["speech"]:
                 parts["speech"] = trimmed
-                raw = trim_ordered_speech_tail(raw, trimmed) if ordered else _render(parts)
+                raw = trim_ordered_speech_tail(raw, trimmed) if ordered and isolated_correct is None else _render(parts)
                 parts = parse_mary_components(raw)
                 speech = sanitize_mary_output(parts["speech"])
                 audit("LOCAL_TAIL_TRIMMED", attempt, raw, {
@@ -135,7 +135,7 @@ def validate_and_repair(original, *, validate, correct, audit, thought_disabled=
                       "ações excedentes podem ser removidas. Não execute intenções futuras. Diagnóstico: "
                       + json.dumps(feedback, ensure_ascii=False))
         try:
-            replacement = correct(raw, prompt)
+            replacement = isolated_correct(raw, targets, prompt) if isolated_correct is not None else correct(raw, prompt)
         except OpenRouterError as exc:
             audit("STOPPED", attempt, best_raw, {"missing": str(exc)}, targets)
             raise
@@ -148,6 +148,13 @@ def validate_and_repair(original, *, validate, correct, audit, thought_disabled=
                 break
             continue
         updates = parse_mary_components(replacement)
+        if isolated_correct is not None:
+            # Isolated callbacks return a full canonical candidate. They may erase excess actions.
+            if any(updates[c] != parts[c] for c in _LABELS if c not in targets):
+                patch_issue = "Correção isolada alterou canal não solicitado."
+                continue
+            raw = _render(updates)
+            continue
         if ordered:
             if any(updates[c] != parts[c] for c in _LABELS if c not in targets):
                 patch_issue = "Correção alterou canal não solicitado; preserve seu conteúdo literal e a sequência."

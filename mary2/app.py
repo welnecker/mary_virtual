@@ -76,6 +76,7 @@ from direct_script import (
     conflict_button_labels,
     build_direct_chapter,
     build_direct_writer_prompt,
+    build_isolated_scene_messages,
     build_direct_correction_messages,
     authorial_facts_enabled,
     current_direct_row,
@@ -133,7 +134,7 @@ from funnel_script import (
 )
 from openrouter_client import OpenRouterError, chat
 from token_usage import begin_turn, budget_status, update_line_order, _app_commit
-from output_filter import looks_like_action_narration, parse_mary_response, parse_mary_components, sanitize_mary_output, format_dialogue_paragraphs, parse_mary_segments, render_mary_segments
+from output_filter import looks_like_action_narration, parse_mary_response, parse_mary_components, direct_output_issue, sanitize_mary_output, format_dialogue_paragraphs, parse_mary_segments, render_mary_segments
 from user_understanding_audit import (
     analyze_user_understanding,
     save_user_understanding_audit,
@@ -341,23 +342,13 @@ def _render_scene_action(text: str, sounds=None) -> None:
 
 
 def _render_ordered_record(record):
-    raw = record.get("ordered_narrative", "")
-    if not raw:
-        if record.get("mary_action"):
-            _render_scene_action(record["mary_action"], record.get("inline_sounds"))
-        with st.chat_message("assistant"):
-            if record.get("mary_intent"):
-                _render_mary_thought(record["mary_intent"])
+    if record.get("mary_action"):
+        _render_scene_action(record["mary_action"], record.get("inline_sounds"))
+    with st.chat_message("assistant"):
+        if record.get("mary_intent"):
+            _render_mary_thought(record["mary_intent"])
+        if record.get("mary_text"):
             st.markdown(_mary_display_text(record["mary_text"], record.get("inline_sounds")))
-        return
-    for channel, value in parse_mary_segments(raw):
-        if channel == "action":
-            _render_scene_action(value, record.get("inline_sounds"))
-        elif channel == "thought":
-            _render_mary_thought(value)
-        elif channel == "speech":
-            with st.chat_message("assistant"):
-                st.markdown(_mary_display_text(value, record.get("inline_sounds")))
 
 
 def _direct_auto_retry_key(chapter_id: str, instance_id: str, order: int) -> str:
@@ -3612,8 +3603,8 @@ if user_text:
                 active_interlocutor=active_interlocutor,
                 character_name=direct_user_character,
                 handoff_text=direct_handoff_text,
+                speech_only=True,
             )
-            current_chapter_prompt += "\n\n" + HUMANIZER_INTERPRETATIVO
 
         elif script_mode == "block_sheet":
             current_chapter_prompt = build_block_prompt(
@@ -3872,14 +3863,82 @@ if user_text:
 
         thought_disabled = script_mode == "direct_sheet" and is_direct_thought_disabled(direct_row)
         try:
-            raw_answer = chat(
-                api_key=api_key,
-                model=model,
-                fallback_model=fallback,
-                messages=llm_messages,
-                temperature=temperature,
-                call_type="REDACTOR",
-            )
+            if script_mode == "direct_sheet" and direct_row:
+                scene_messages = build_isolated_scene_messages(
+                    row=direct_row, recent_messages=direct_prompt_history,
+                    user_text=dialogue_text, user_scene_direction=("" if mary_first_turn else scene_direction),
+                    active_interlocutor=active_interlocutor, character_name=direct_user_character,
+                    handoff_text=direct_handoff_text,
+                )
+
+                def _generate_isolated_scene(current=None, targets=None):
+                    messages = deepcopy(scene_messages)
+                    if current is not None:
+                        # Never send verbal candidate or director diagnostics to this stage.
+                        allowed = {c: current[c] for c in ("action", "thought")}
+                        messages.append({"role": "assistant", "content": render_mary_segments(allowed.items())})
+                        labels = ", ".join(c for c in ("action", "thought") if c in targets)
+                        messages.append({"role": "system", "content":
+                            "Revise somente os canais " + labels +
+                            "; confira integralmente os guias isolados, elimine excessos e preserve os demais. "
+                            "Não antecipe acontecimentos nem omita missões físicas autorizadas."})
+                    generated = chat(api_key=api_key, model=model, fallback_model=fallback,
+                                     messages=messages, temperature=temperature,
+                                     max_tokens=700, call_type="REDACTOR_SCENE")
+                    if direct_output_issue(generated):
+                        raise OpenRouterError("Resposta inválida do Redator descritivo.")
+                    parts = parse_mary_components(generated)
+                    if parts["speech"]:
+                        raise OpenRouterError("Redator descritivo retornou fala indevida.")
+                    if thought_disabled:
+                        parts["thought"] = ""
+                    _record_narrative_correction(
+                        correction_type="ISOLATED_SCENE", phase="RETRY" if current is not None else "INITIAL",
+                        correction_raw=generated, correction_action=parts["action"],
+                        correction_thought=parts["thought"], status="GENERATED", published=False,
+                    )
+                    return parts
+
+                def _generate_isolated_speech(parts, feedback=""):
+                    messages = deepcopy(llm_messages)
+                    messages.append({"role": "system", "content":
+                        "CENA E PENSAMENTO JÁ PRODUZIDOS E IMUTÁVEIS (pensamento é privado):\n" +
+                        render_mary_segments((c, parts[c]) for c in ("action", "thought")) +
+                        "\nGere somente [FALA], preserve a ordem, sons e liberdade expressiva. "
+                        "Não narre novos gestos, não altere descrição ou pensamento. " + feedback})
+                    generated = chat(api_key=api_key, model=model, fallback_model=fallback,
+                                     messages=messages, temperature=temperature,
+                                     call_type="REDACTOR_RETRY" if feedback else "REDACTOR")
+                    if direct_output_issue(generated):
+                        raise OpenRouterError("Resposta inválida do Redator verbal.")
+                    result = parse_mary_components(generated)
+                    if result["action"] or result["thought"]:
+                        # The second call has no authority over either frozen channel.
+                        _LOG.warning("REDACTOR_SPEECH_DISCARDED_NONVERBAL_CHANNELS")
+                    model_audit["messages"] = deepcopy(messages)
+                    return result["speech"]
+
+                scene_parts = _generate_isolated_scene()
+                scene_parts["speech"] = _generate_isolated_speech(scene_parts)
+                raw_answer = render_mary_segments((c, scene_parts[c]) for c in ("action", "thought", "speech"))
+
+                def _isolated_correct(candidate, targets, instructions):
+                    parts = parse_mary_components(candidate)
+                    if targets.intersection({"action", "thought"}):
+                        revised = _generate_isolated_scene(parts, targets)
+                        for channel in ("action", "thought"):
+                            if channel in targets:
+                                parts[channel] = revised[channel]
+                    if "speech" in targets:
+                        parts["speech"] = _generate_isolated_speech(parts, instructions)
+                    model_audit.update(retry_used=True, retry_raw_response=render_mary_segments(
+                        (c, parts[c]) for c in ("action", "thought", "speech")))
+                    return model_audit["retry_raw_response"]
+            else:
+                raw_answer = chat(
+                    api_key=api_key, model=model, fallback_model=fallback,
+                    messages=llm_messages, temperature=temperature, call_type="REDACTOR",
+                )
             model_audit["initial_raw_response"] = raw_answer
             mary_intent, mary_speech_raw = _parse_direct_flexible_response(raw_answer, script_mode, thought_disabled=thought_disabled)
             narration_leak = looks_like_action_narration(mary_speech_raw)
@@ -4027,6 +4086,7 @@ if user_text:
                 raw_answer, direct_validation = validate_and_repair(
                     raw_answer, validate=_validate_candidate, correct=_correct_candidate,
                     audit=_audit_candidate, thought_disabled=thought_disabled, ordered=True,
+                    isolated_correct=_isolated_correct,
                     trim_speech=(lambda speech: trim_authorial_speech_tail(direct_row, speech))
                     if direct_row.get("_authorial_choices") else None,
                 )
