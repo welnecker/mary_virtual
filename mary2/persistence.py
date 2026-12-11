@@ -1560,6 +1560,7 @@ def load_latest_run(
             "user_text": str(item.get("user_text", "") or ""),
             "mary_text": str(item.get("mary_text", "") or ""),
             "mary_action": str(item.get("mary_action", "") or ""),
+            "mary_intent": str(item.get("mary_intent", "") or ""),
             "hook_resolution": str(item.get("hook_resolution", "") or ""),
             "branch_id": str(item.get("branch_id", "") or ""),
             "chapter_instance_id": str(item.get("chapter_instance_id", "") or ""),
