@@ -69,7 +69,10 @@ def _request_config(model: str, stage: str, requested_tokens: int, *, recovery: 
             "reasoning": {"enabled": False} if recovery else {"max_tokens": 512},
         }
 
-    tokens = max(tokens, _COMPAT_MIN_TOKENS.get(stage, 1400))
+    minimum = _COMPAT_MIN_TOKENS.get(stage, 1400)
+    if _deepseek_v41_flash(model) and stage == "SEMANTIC_DIRECTOR" and not recovery:
+        minimum = 2600  # normal JSON report; retain larger explicit requests
+    tokens = max(tokens, minimum)
     if recovery and not _deepseek_v41_flash(model):
         tokens = min(_MAX_RECOVERY_TOKENS, max(tokens + 1200, int(tokens * 1.65)))
     config = {"max_tokens": tokens}

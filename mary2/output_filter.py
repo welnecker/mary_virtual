@@ -69,6 +69,27 @@ def parse_mary_components(text: str) -> dict[str, str]:
             for key in ("speech", "thought", "action")}
 
 
+def parse_isolated_scene(text: str, *, thought_disabled: bool = False) -> dict[str, str]:
+    """Deduplicate exact repeated blocks, without rewriting authorial content."""
+    parts = {"action": [], "thought": [], "speech": []}
+    seen = set()
+    for channel, value in parse_mary_segments(text):
+        key = (channel, re.sub(r"\s+", " ", value).strip())
+        if key in seen or (channel == "thought" and thought_disabled):
+            continue
+        seen.add(key)
+        parts[channel].append(value)
+    return {channel: "\n".join(values) for channel, values in parts.items()}
+
+
+def isolated_scene_issue(parts: dict, *, action_required: bool) -> str:
+    if parts.get("speech"):
+        return "O canal descritivo retornou fala indevida."
+    if action_required and not parts.get("action", "").strip():
+        return "Falta [AÇÃO] correspondente à DESCRIÇÃO-GUIA."
+    return ""
+
+
 def render_mary_segments(segments) -> str:
     labels = {"action": "AÇÃO", "speech": "FALA", "thought": "PENSAMENTO"}
     return "\n\n".join(f"[{labels[channel]}]\n{value}" for channel, value in segments if value)

@@ -675,7 +675,9 @@ def validate_direct_semantic_turn(
         )
         + ("\n\nCONVERSA ANTERIOR DA LINHA ATIVA\n" + conversation
            if not compact_automatic else "")
-        + "\n\nRESPOSTA ATUAL DE MARY\n"
+        + ("\n\nSEQUÊNCIA NARRATIVA REAL — descrição, pensamento, falas\n" + ordered_narrative
+           if ordered_narrative else (
+            "\n\nRESPOSTA ATUAL DE MARY\n"
         + (_clean(mary_text) or "(sem fala neste turno)")
         + "\n\nACAO ATUAL REALIZADA POR MARY\n"
         + (_clean(mary_action) or "(sem acao fisica neste turno)")
@@ -684,12 +686,12 @@ def validate_direct_semantic_turn(
             if _clean(mary_thought)
             else ""
         )
+        ))
         + ("\n\nLOOP ATIVO: a fala deve comunicar ou manter o motivo original "
            "sem novas cobranças, sem anunciar perdão ou retomada antes de reparação "
            "validada. Se contradisser esse estado, marque coerencia_conversacional.ok=false "
            "e indique a correção. Motivo original: "
            + _clean(row.get("emotional_conflict_reason")) if row.get("emotional_loop_active") else "")
-        + ("\n\nSEQUÊNCIA NARRATIVA REAL (ordem de exibição e execução)\n" + ordered_narrative if ordered_narrative else "")
         + "\n\nTAREFA — avalie os critérios separadamente, sem reescrever Mary.\n"
         + (
             "A) INTERPRETAR: a palavra é seletor, não fala obrigatória. Verifique se Mary interpreta a linha e sua direção autoral sem exigir palavras literais. Registre em objetivos_guia apenas 'interpretar a situação local'. "
@@ -796,6 +798,7 @@ def validate_direct_semantic_turn(
         ],
         temperature=0.0,
         max_tokens=2600,
+        call_type="SEMANTIC_DIRECTOR",
     )
     duration_ms = round((time.perf_counter() - started) * 1000.0, 1)
 

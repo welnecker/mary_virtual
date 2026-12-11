@@ -189,3 +189,19 @@ class IsolatedSceneRegressionTests(TestCase):
         self.assertLess(final.index("[PENSAMENTO]"), final.index("[FALA]"))
         self.assertEqual(isolated.call_args.args[1], {"action"})
         legacy.assert_not_called()
+
+
+
+class SceneEfficiencyTests(TestCase):
+    def test_duplicate_thought_is_removed_and_missing_action_is_detected(self):
+        from output_filter import parse_isolated_scene, isolated_scene_issue
+        parts = parse_isolated_scene("[PENSAMENTO] Finalmente.\n[PENSAMENTO] Finalmente.")
+        self.assertEqual(parts["thought"], "Finalmente.")
+        self.assertTrue(isolated_scene_issue(parts, action_required=True))
+        self.assertFalse(isolated_scene_issue(parts, action_required=False))
+
+    def test_director_deepseek_initial_and_recovery_budgets(self):
+        from openrouter_client import _request_config
+        model = "deepseek/deepseek-v4.1-flash-1017"
+        self.assertEqual(_request_config(model, "SEMANTIC_DIRECTOR", 2600, recovery=False)["max_tokens"], 2600)
+        self.assertGreaterEqual(_request_config(model, "SEMANTIC_DIRECTOR", 2600, recovery=True)["max_tokens"], 4500)

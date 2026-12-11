@@ -134,7 +134,7 @@ from funnel_script import (
 )
 from openrouter_client import OpenRouterError, chat
 from token_usage import begin_turn, budget_status, update_line_order, _app_commit
-from output_filter import looks_like_action_narration, parse_mary_response, parse_mary_components, direct_output_issue, sanitize_mary_output, format_dialogue_paragraphs, parse_mary_segments, render_mary_segments
+from output_filter import looks_like_action_narration, parse_mary_response, parse_mary_components, direct_output_issue, sanitize_mary_output, format_dialogue_paragraphs, parse_mary_segments, render_mary_segments, parse_isolated_scene, isolated_scene_issue
 from user_understanding_audit import (
     analyze_user_understanding,
     save_user_understanding_audit,
@@ -3874,6 +3874,11 @@ if user_text:
                     handoff_text=direct_handoff_text,
                 )
 
+                # Automatic lines with a substantive description must emit the physical channel.
+                action_required = bool(automatic_direct_turn and str(direct_row.get("action_guide", "") or "").strip()
+                                       and not re.match(r"^\s*(?:sem (?:ação|acao)|nenhuma|se\b|caso\b|talvez\b)",
+                                                        str(direct_row.get("action_guide", "")), re.I))
+
                 def _generate_isolated_scene(current=None, targets=None):
                     messages = deepcopy(scene_messages)
                     if current is not None:
@@ -3885,22 +3890,29 @@ if user_text:
                             "Revise somente os canais " + labels +
                             "; confira integralmente os guias isolados, elimine excessos e preserve os demais. "
                             "Não antecipe acontecimentos nem omita missões físicas autorizadas."})
-                    generated = chat(api_key=api_key, model=model, fallback_model=fallback,
-                                     messages=messages, temperature=temperature,
-                                     max_tokens=700, call_type="REDACTOR_SCENE")
-                    if direct_output_issue(generated):
-                        raise OpenRouterError("Resposta inválida do Redator descritivo.")
-                    parts = parse_mary_components(generated)
-                    if parts["speech"]:
-                        raise OpenRouterError("Redator descritivo retornou fala indevida.")
-                    if thought_disabled:
-                        parts["thought"] = ""
-                    _record_narrative_correction(
-                        correction_type="ISOLATED_SCENE", phase="RETRY" if current is not None else "INITIAL",
-                        correction_raw=generated, correction_action=parts["action"],
-                        correction_thought=parts["thought"], status="GENERATED", published=False,
-                    )
-                    return parts
+                    for format_attempt in range(2):
+                        generated = chat(api_key=api_key, model=model, fallback_model=fallback,
+                                         messages=messages, temperature=temperature if not format_attempt else 0.3,
+                                         max_tokens=700, call_type="REDACTOR_SCENE")
+                        parts = parse_isolated_scene(generated, thought_disabled=thought_disabled)
+                        requires_action = action_required and (current is None or "action" in targets)
+                        issue = direct_output_issue(generated) or isolated_scene_issue(parts, action_required=requires_action)
+                        _record_narrative_correction(
+                            correction_type="ISOLATED_SCENE",
+                            phase="FORMAT_RETRY" if format_attempt else ("RETRY" if current is not None else "INITIAL"),
+                            correction_raw=generated, correction_action=parts["action"],
+                            correction_thought=parts["thought"], rejection_reason=issue,
+                            status="REJECTED" if issue else "GENERATED", published=False,
+                        )
+                        if not issue:
+                            return parts
+                        if not format_attempt:
+                            # Only isolated output and isolated guides are available here.
+                            messages = deepcopy(messages) + [
+                                {"role": "system", "content": "CORREÇÃO LOCAL DE FORMATO: " + issue +
+                                 " Confira a descrição-guia. Entregue os canais autorizados, sem duplicatas."}
+                            ]
+                    raise OpenRouterError("Redator descritivo: " + issue)
 
                 def _generate_isolated_speech(parts, feedback=""):
                     messages = deepcopy(llm_messages)

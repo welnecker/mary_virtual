@@ -16,7 +16,7 @@ _SINK: ContextVar[Callable[[dict], None] | None] = ContextVar("mary_token_sink",
 
 
 _BUDGET: ContextVar[dict | None] = ContextVar("mary_token_budget", default=None)
-MAX_INTERACTION_TOKENS = 20000
+MAX_INTERACTION_TOKENS = 30000
 
 
 def _new_budget():
