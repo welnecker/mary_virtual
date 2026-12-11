@@ -65,7 +65,7 @@ from director import direct_scene
 from direct_semantic_director import (
     validate_direct_semantic_turn, trim_authorial_speech_tail, previous_published_segment,
 )
-from generation_guard import validate_and_repair
+from generation_guard import validate_and_repair, isolated_authorial_pending
 from emotional_contract import assessment_messages, normalize_assessment, conflict_snapshot, literal_evidence
 from scene_transition import new_transition_heading
 from sound_display import format_sound_markdown, format_sound_html
@@ -3879,17 +3879,24 @@ if user_text:
                                        and not re.match(r"^\s*(?:sem (?:ação|acao)|nenhuma|se\b|caso\b|talvez\b)",
                                                         str(direct_row.get("action_guide", "")), re.I))
 
-                def _generate_isolated_scene(current=None, targets=None):
+                def _generate_isolated_scene(current=None, targets=None, pending_actions=()):
                     messages = deepcopy(scene_messages)
                     if current is not None:
-                        # Never send verbal candidate or director diagnostics to this stage.
+                        # Never send verbal candidate or free-form director diagnostics to this stage.
                         allowed = {c: current[c] for c in ("action", "thought")}
                         messages.append({"role": "assistant", "content": render_mary_segments(allowed.items())})
                         labels = ", ".join(c for c in ("action", "thought") if c in targets)
                         messages.append({"role": "system", "content":
                             "Revise somente os canais " + labels +
                             "; confira integralmente os guias isolados, elimine excessos e preserve os demais. "
-                            "Não antecipe acontecimentos nem omita missões físicas autorizadas."})
+                            "Não antecipe acontecimentos nem omita missões físicas autorizadas. "
+                            "A versão anterior foi reprovada: altere efetivamente os canais solicitados. "
+                            "Se houver ação física pendente, descreva a execução concreta e completa, "
+                            "com todos os agentes exigidos, não somente a intenção ou preparação."})
+                        if "action" in targets and pending_actions:
+                            messages.append({"role": "system", "content":
+                                "AÇÕES PENDENTES DA DESCRIÇÃO-GUIA (execute e comprove na descrição):\n" +
+                                "\n".join(pending_actions)})
                     for format_attempt in range(2):
                         generated = chat(api_key=api_key, model=model, fallback_model=fallback,
                                          messages=messages, temperature=temperature if not format_attempt else 0.3,
@@ -3897,6 +3904,11 @@ if user_text:
                         parts = parse_isolated_scene(generated, thought_disabled=thought_disabled)
                         requires_action = action_required and (current is None or "action" in targets)
                         issue = isolated_scene_issue(parts, action_required=requires_action) or direct_output_issue(generated)
+                        if not issue and current is not None and all(
+                            re.sub(r"\s+", " ", parts[c]).strip() == re.sub(r"\s+", " ", current[c]).strip()
+                            for c in ("action", "thought") if c in targets
+                        ):
+                            issue = "Correção descritiva repetiu os canais reprovados; altere a execução, não apenas o formato."
                         _record_narrative_correction(
                             correction_type="ISOLATED_SCENE",
                             phase="FORMAT_RETRY" if format_attempt else ("RETRY" if current is not None else "INITIAL"),
@@ -3946,7 +3958,12 @@ if user_text:
                 def _isolated_correct(candidate, targets, instructions):
                     parts = parse_mary_components(candidate)
                     if targets.intersection({"action", "thought"}):
-                        revised = _generate_isolated_scene(parts, targets)
+                        try:
+                            feedback = json.loads(instructions)
+                        except (TypeError, ValueError):
+                            feedback = {}
+                        pending = isolated_authorial_pending(feedback, direct_row.get("action_guide", ""))
+                        revised = _generate_isolated_scene(parts, targets, pending_actions=pending)
                         for channel in ("action", "thought"):
                             if channel in targets:
                                 parts[channel] = revised[channel]
