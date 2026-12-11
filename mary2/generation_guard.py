@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 from openrouter_client import OpenRouterError
 from output_filter import direct_output_issue, looks_like_action_narration, parse_mary_components, sanitize_mary_output, parse_mary_segments, render_mary_segments, trim_ordered_speech_tail
@@ -23,6 +24,19 @@ def _render(parts):
         f"[{label}]\n{parts[channel]}"
         for channel, label in _LABELS.items() if parts[channel]
     )
+
+
+
+def isolated_authorial_pending(feedback, action_guide):
+    """Return only literal clauses of the current physical guide, never director prose."""
+    if not isinstance(feedback, dict):
+        return []
+    pending = feedback.get("missing_authorial_actions", [])
+    if not isinstance(pending, list):
+        return []
+    clauses = [clause.strip() for clause in re.split(r"[.!?;\n]+", str(action_guide or ""))
+               if clause.strip()]
+    return [clause for clause in clauses if clause in pending]
 
 
 def validate_and_repair(original, *, validate, correct, audit, thought_disabled=False, speech_required=False, trim_speech=None, ordered=False, isolated_correct=None):
@@ -115,6 +129,12 @@ def validate_and_repair(original, *, validate, correct, audit, thought_disabled=
         if attempt == corrections or not targets:
             break
         feedback = {"pendência": issue}
+        if previous is not None and "action" in targets:
+            evaluations = previous[1].get("scene_completion", {}).get("authored_action_evaluations", [])
+            feedback["missing_authorial_actions"] = [
+                item["action"] for item in evaluations
+                if isinstance(item, dict) and item.get("fulfilled") is False and item.get("action")
+            ]
         if previous is not None:
             feedback.update({
                 key: previous[1][key] for key in (
