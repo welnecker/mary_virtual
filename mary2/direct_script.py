@@ -1061,7 +1061,9 @@ def build_isolated_scene_messages(*, row, recent_messages=None, user_text="", us
         "Pensamento em primeira pessoa segue seu guia e apenas fatos já perceptíveis; sem antecipar diálogo. "
         "Não escreva falas, sons de diálogo, nem marque [FALA]. "
         "Quando a descrição-guia determinar acontecimentos físicos imediatos, [AÇÃO] é obrigatória; nunca a substitua pelo pensamento. Gere no máximo um bloco de cada canal, sem repetir texto. Se não houver acontecimento físico a executar, omita [AÇÃO]; se ambos os canais não se aplicarem, devolva [AÇÃO] vazio. "
-        "Nunca escreva pensamento se sem_pensamento for verdadeiro."
+        "Nunca escreva pensamento se sem_pensamento for verdadeiro. "
+        "A saída contém apenas os canais finais com conteúdo narrativo real; não copie instruções, "
+        "exemplos, títulos de contexto, nomes de campos ou textos de preenchimento."
     )
     return [{"role": "system", "content": contract + "\n\nCONTEXTO ISOLADO\n" +
              json.dumps(context, ensure_ascii=False, default=str)}]
