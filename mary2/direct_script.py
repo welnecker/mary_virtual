@@ -1034,6 +1034,7 @@ def build_isolated_scene_messages(*, row, recent_messages=None, user_text="", us
         "pensamento_guia": "" if is_direct_thought_disabled(row) else _clean(row.get("thought_guide")),
         "sem_pensamento": is_direct_thought_disabled(row),
         "estilo": _clean(row.get("style")),
+        "limites_negativos": _clean(row.get("negative_prompt")),
         "contexto_inicial": _clean(row.get("initial_description")),
         "ambiente": _clean(row.get("instant_memory")),
         "memoria_global": _clean(row.get("permanent_memory")),
@@ -1055,7 +1056,7 @@ def build_isolated_scene_messages(*, row, recent_messages=None, user_text="", us
         "imediatos autorizados, inclusive de personagens secundários e sujeitos coletivos no modo automático. "
         "Preserve o agente correto, não invente outras ações nem converta intenções anteriores em fatos. "
         "Em modo manual/bloqueado não execute ações nem decisões pelo personagem do usuário. "
-        "Contexto e ambiente não criam novas missões; não repita ações passadas. "
+        "Contexto e ambiente não criam novas missões; não repita ações passadas. Respeite os limites negativos; eles são restrições, não fatos consumados. "
         "Use descrição breve, proporcional e concreta, sem microgestos ou ornamentação desnecessária. "
         "Pensamento em primeira pessoa segue seu guia e apenas fatos já perceptíveis; sem antecipar diálogo. "
         "Não escreva falas, sons de diálogo, nem marque [FALA]. "
@@ -1281,8 +1282,8 @@ def build_direct_writer_prompt(
             "Se a ação for condicional e não acontecer, não force sua execução só para produzir o som.\n"
             if inline_sounds else ""
         )
-        + ("Descrição-guia: " + action_guide + "\n" if action_guide and not speech_only else "")
-        + ("" if speech_only else "Pensamento-guia: SEM PENSAMENTO — não gere [PENSAMENTO] nesta linha.\n"
+        + ("Descrição-guia: " + action_guide + "\n" if action_guide else "")
+        + ("Pensamento-guia: SEM PENSAMENTO — não gere [PENSAMENTO] nesta linha.\n"
            if thought_disabled else ("Pensamento-guia: " + thought_guide + "\n" if thought_guide else ""))
         + "Estilo/atitude: " + (_clean(row.get("style")) or "natural") + "\n"
         "Revelação permitida nesta linha: " + (_clean(row.get("revelation_policy")) or "(sem restrição autoral específica)") + "\n\n"

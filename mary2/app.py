@@ -3605,6 +3605,9 @@ if user_text:
                 handoff_text=direct_handoff_text,
                 speech_only=True,
             )
+            current_chapter_prompt += ("\n\nEXPRESSIVIDADE VERBAL: português brasileiro vivo, situado e espontâneo; "
+                                       "sem discurso explicativo, frases feitas ou perguntas em série. "
+                                       "Preserve personalidade, estilo autoral e liberdade criativa.")
 
         elif script_mode == "block_sheet":
             current_chapter_prompt = build_block_prompt(
@@ -3905,7 +3908,10 @@ if user_text:
                         "CENA E PENSAMENTO JÁ PRODUZIDOS E IMUTÁVEIS (pensamento é privado):\n" +
                         render_mary_segments((c, parts[c]) for c in ("action", "thought")) +
                         "\nGere somente [FALA], preserve a ordem, sons e liberdade expressiva. "
-                        "Não narre novos gestos, não altere descrição ou pensamento. " + feedback})
+                        "Não narre novos gestos, não altere descrição ou pensamento."})
+                    if feedback:
+                        messages.append({"role": "assistant", "content": render_mary_segments([("speech", parts["speech"])])})
+                        messages.append({"role": "system", "content": "Corrija exclusivamente a fala. Diagnóstico: " + feedback})
                     generated = chat(api_key=api_key, model=model, fallback_model=fallback,
                                      messages=messages, temperature=temperature,
                                      call_type="REDACTOR_RETRY" if feedback else "REDACTOR")
@@ -3915,7 +3921,10 @@ if user_text:
                     if result["action"] or result["thought"]:
                         # The second call has no authority over either frozen channel.
                         _LOG.warning("REDACTOR_SPEECH_DISCARDED_NONVERBAL_CHANNELS")
-                    model_audit["messages"] = deepcopy(messages)
+                    if feedback:
+                        model_audit["retry_messages"] = deepcopy(messages)
+                    else:
+                        model_audit["messages"] = deepcopy(messages)
                     return result["speech"]
 
                 scene_parts = _generate_isolated_scene()

@@ -129,7 +129,9 @@ def validate_and_repair(original, *, validate, correct, audit, thought_disabled=
             "Inclua o bloco inteiro de cada canal solicitado. Diagnóstico: "
             + json.dumps(feedback, ensure_ascii=False)
         )
-        if ordered:
+        if isolated_correct is not None:
+            prompt = json.dumps(feedback, ensure_ascii=False)
+        elif ordered:
             prompt = (f"Corrija somente {labels}, mas devolva a narrativa COMPLETA com todos os marcadores "
                       "intercalados na ordem causal. Preserve literalmente os canais não solicitados; "
                       "ações excedentes podem ser removidas. Não execute intenções futuras. Diagnóstico: "

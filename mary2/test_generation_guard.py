@@ -155,3 +155,37 @@ class InteractionBudgetTests(TestCase):
         with ThreadPoolExecutor(max_workers=2) as executor:
             self.assertEqual(list(executor.map(turn, (12, 45))), [12, 45])
         self.assertEqual(budget_status(), {})
+
+
+
+class IsolatedSceneRegressionTests(TestCase):
+    def test_scene_prompt_does_not_receive_current_speech_or_future_rows(self):
+        from direct_script import build_isolated_scene_messages
+        row = {"action_guide": "Silvia serve duas taças. Elas brindam.",
+               "thought_guide": "Que venham as aventuras.",
+               "speech_guide": "Interpretar Mary: vamos desfazer as malas MARCADOR_EXCLUSIVO",
+               "relevant_facts": "As amigas entraram na cabine.",
+               "negative_prompt": "Não iniciar outra atividade."}
+        prompt = build_isolated_scene_messages(row=row)[0]["content"]
+        self.assertIn("Silvia serve duas taças", prompt)
+        self.assertIn("Que venham as aventuras", prompt)
+        self.assertNotIn("MARCADOR_EXCLUSIVO", prompt)
+        self.assertNotIn("desfazer as malas", prompt)
+
+    def test_isolated_repair_preserves_speech_and_restores_fixed_order(self):
+        original = "[AÇÃO]\nMary abre a mala.\n[PENSAMENTO]\nQue alegria.\n[FALA]\nMary: Vamos desfazer as malas."
+        replacement = "[AÇÃO]\nSilvia serve as taças.\n[PENSAMENTO]\nQue alegria.\n[FALA]\nMary: Vamos desfazer as malas."
+        validate = Mock(side_effect=[
+            {"fulfilled": False, "failed_components": ["action"], "missing": "Ação antecipada"},
+            {"fulfilled": True},
+        ])
+        isolated = Mock(return_value=replacement)
+        legacy = Mock(side_effect=AssertionError("Legacy correction must not run"))
+        final, _ = validate_and_repair(original, validate=validate, correct=legacy,
+                                       audit=Mock(), ordered=True, isolated_correct=isolated)
+        self.assertEqual(parse_mary_components(final)["speech"], "Mary: Vamos desfazer as malas.")
+        self.assertEqual(parse_mary_components(final)["action"], "Silvia serve as taças.")
+        self.assertLess(final.index("[AÇÃO]"), final.index("[PENSAMENTO]"))
+        self.assertLess(final.index("[PENSAMENTO]"), final.index("[FALA]"))
+        self.assertEqual(isolated.call_args.args[1], {"action"})
+        legacy.assert_not_called()
