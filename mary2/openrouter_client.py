@@ -56,6 +56,11 @@ def _preserve_gemini(model: str) -> bool:
 
 def _request_config(model: str, stage: str, requested_tokens: int, *, recovery: bool) -> dict:
     tokens = max(1, int(requested_tokens))
+    if stage in {"DIRECTOR_ACTION", "DIRECTOR_SPEECH", "DIRECTOR_THOUGHT", "DIRECTOR_EVIDENCE"}:
+        config = {"max_tokens": tokens}
+        if _deepseek_v41_flash(model) or _mimo_v26_pro(model):
+            config["reasoning"] = {"enabled": False}
+        return config
     if _preserve_gemini(model):
         return {"max_tokens": tokens}
 

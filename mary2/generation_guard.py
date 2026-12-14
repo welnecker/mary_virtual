@@ -105,7 +105,10 @@ def validate_and_repair(original, *, validate, correct, audit, thought_disabled=
                     raise OpenRouterError("Falha técnica do Diretor: " + issue)
                 technical_retries += 1
                 try:
-                    result = validate(parts, speech, previous=previous, technical_feedback=issue)
+                    options = {"technical_feedback": issue}
+                    if result.get("scoped_review") and not result.get("parse_error"):
+                        options["technical_report"] = result.get("parsed_response")
+                    result = validate(parts, speech, previous=previous, **options)
                 except OpenRouterError as exc:
                     audit("STOPPED", attempt, best_raw, {"missing": str(exc)}, targets)
                     raise
