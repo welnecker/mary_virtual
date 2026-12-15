@@ -106,10 +106,106 @@ def classify_call(filename: str, *, call_type: str = "") -> str:
     }.get(stem, "REDACTOR" if stem == "app" else stem.upper())
 
 
+def _visible_text(message: dict) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            text = item.get("text")
+            if isinstance(text, str):
+                parts.append(text)
+        return "".join(parts).strip()
+    return ""
+
+
+def _reasoning_exhausted(choice: dict, data: dict, budget: int) -> bool:
+    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    details = usage.get("completion_tokens_details")
+    details = details if isinstance(details, dict) else {}
+    try:
+        output = int(usage.get("completion_tokens") or 0)
+        reasoning = int(details.get("reasoning_tokens") or 0)
+    except (TypeError, ValueError):
+        return False
+    # A provider can report a few extra tokens. Require a positive signal of
+    # thinking plus a near-zero visible answer; do not classify generic errors.
+    return (
+        choice.get("finish_reason") == "length"
+        and reasoning > 0
+        and output >= max(1, budget - 16)
+        and output - reasoning <= 32
+    )
+
+
+def _response_diagnostics(data, status, budget, reasoning_tokens):
+    choices = data.get("choices")
+    first = choices[0] if isinstance(choices, list) and choices else None
+    choice = first if isinstance(first, dict) else {}
+    message = choice.get("message")
+    msg = message if isinstance(message, dict) else {}
+    raw = msg.get("content")
+    visible = _visible_text(msg)
+    if "content" not in msg:
+        kind = "missing"
+    elif raw is None:
+        kind = "null"
+    elif isinstance(raw, list):
+        kind = "list"
+    elif isinstance(raw, str):
+        kind = "text" if visible else "empty"
+    else:
+        kind = "other"
+
+    refusal = msg.get("refusal")
+    notice = refusal.strip() if isinstance(refusal, str) else ""
+    refused = bool(notice if isinstance(refusal, str) else refusal)
+    finish = choice.get("finish_reason")
+    native = choice.get("native_finish_reason")
+    try:
+        counted = int(reasoning_tokens or 0) > 0
+    except (TypeError, ValueError, OverflowError):
+        counted = False
+    has_reasoning = counted or any(msg.get(k) for k in ("reasoning", "reasoning_details", "reasoning_content"))
+    if status == "BUDGET_BLOCKED":
+        category = status
+    elif finish == "content_filter" or native == "content_filter":
+        category = "CONTENT_FILTER"
+    elif refused:
+        category = "STRUCTURED_REFUSAL"
+    elif status in ("ERROR", "HTTP_ERROR") or finish == "error" or not choice:
+        category = "PROVIDER_ERROR"
+    elif finish == "length":
+        if visible:
+            category = "TRUNCATED"
+        elif isinstance(budget, int) and _reasoning_exhausted(choice, data, budget):
+            category = "REASONING_EXHAUSTED"
+        else:
+            category = "EMPTY_LENGTH"
+    elif visible and status == "SUCCESS":
+        category = "SUCCESS"
+    elif finish == "stop" and not visible:
+        category = "EMPTY_STOP"
+    else:
+        category = "EMPTY_OTHER" if not visible else "INCOMPLETE_RESPONSE"
+    return {
+        "native_finish_reason": native[:100] if isinstance(native, str) else "",
+        "refusal_detected": refused if choice else "",
+        "refusal_message": notice[:500],
+        "content_type": kind,
+        "content_length": len(visible) if "content" in msg else "",
+        "reasoning_present": has_reasoning if choice else "",
+        "failure_category": category,
+    }
+
+
 def make_usage_event(*, model: str, call_type: str, attempt: int,
                      duration_ms: float, status: str, http_status: int | None,
                      request_messages: list[dict], response: dict | None,
-                     error_code: str = "", request_config: dict | None = None) -> dict:
+                     error_code: str = "", request_config: dict | None = None, retry_strategy: str = "") -> dict:
     """Return numeric provider data when present, blanks otherwise (never guessed)."""
     data = response if isinstance(response, dict) else {}
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
@@ -154,6 +250,8 @@ def make_usage_event(*, model: str, call_type: str, attempt: int,
         "provider_actual": str(data.get("provider") or ""),
         "generation_id": str(data.get("id") or ""),
         "app_commit": _app_commit(),
+        **_response_diagnostics(data, status, config.get("max_tokens"), completion_details.get("reasoning_tokens")),
+        "retry_strategy": retry_strategy or ("INITIAL" if attempt == 1 else "REPEAT"),
     }
 
 

@@ -14,6 +14,7 @@ from time import perf_counter
 
 import requests
 
+from token_usage import _visible_text, _reasoning_exhausted
 from token_usage import account_request, can_request, classify_call, make_usage_event, record, request_estimate
 
 
@@ -94,41 +95,6 @@ def _request_config(model: str, stage: str, requested_tokens: int, *, recovery: 
     return config
 
 
-def _visible_text(message: dict) -> str:
-    content = message.get("content")
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        parts = []
-        for item in content:
-            if not isinstance(item, dict):
-                continue
-            text = item.get("text")
-            if isinstance(text, str):
-                parts.append(text)
-        return "".join(parts).strip()
-    return ""
-
-
-def _reasoning_exhausted(choice: dict, data: dict, budget: int) -> bool:
-    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-    details = usage.get("completion_tokens_details")
-    details = details if isinstance(details, dict) else {}
-    try:
-        output = int(usage.get("completion_tokens") or 0)
-        reasoning = int(details.get("reasoning_tokens") or 0)
-    except (TypeError, ValueError):
-        return False
-    # A provider can report a few extra tokens. Require a positive signal of
-    # thinking plus a near-zero visible answer; do not classify generic errors.
-    return (
-        choice.get("finish_reason") == "length"
-        and reasoning > 0
-        and output >= max(1, budget - 16)
-        and output - reasoning <= 32
-    )
-
-
 def chat(
     *,
     api_key: str,
@@ -180,13 +146,22 @@ def chat(
                     "ignore": ["primalabs"],
                     "sort": "latency" if provider_retry else "throughput",
                 }
+            # Snapshot this attempt before error handling sets flags for the next one.
+            if not attempt:
+                strategy = "INITIAL" if candidate == model else "FALLBACK_MODEL"
+            else:
+                changes = [name for name, active in (
+                    ("PROVIDER_LATENCY", provider_retry), ("RECOVERY_CONFIG", recovery),
+                    ("REMOVE_REASONING", remove_reasoning),
+                ) if active]
+                strategy = "+".join(changes) or "REPEAT"
             estimate = request_estimate(messages, config["max_tokens"])
             if not can_request(estimate):
                 record(make_usage_event(
                     model=candidate, call_type=stage, attempt=attempt + 1,
                     duration_ms=0, status="BUDGET_BLOCKED", http_status=None,
                     request_messages=messages, response=None,
-                    error_code="INTERACTION_TOKEN_BUDGET", request_config=payload,
+                    error_code="INTERACTION_TOKEN_BUDGET", request_config=payload, retry_strategy=strategy,
                 ))
                 raise OpenRouterError("Orçamento de tokens da interação insuficiente para a próxima chamada.")
             try:
@@ -346,7 +321,7 @@ def chat(
                     status=request_status,
                     http_status=getattr(response, "status_code", None),
                     request_messages=messages, response=data, error_code=error_code,
-                    request_config=payload,
+                    request_config=payload, retry_strategy=strategy,
                 )
                 account_request(event, estimate)
                 record(event)
