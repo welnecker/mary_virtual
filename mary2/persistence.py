@@ -59,6 +59,8 @@ OPENROUTER_DIAGNOSTIC_HEADERS = [
     "provider_actual", "generation_id", "error_code", "request_chars", "app_commit",
     "native_finish_reason", "refusal_detected", "refusal_message", "content_type",
     "content_length", "reasoning_present", "failure_category", "retry_strategy",
+    "scene_prompt", "scene_messages_json", "scene_context_json", "scene_config_json",
+    "scene_request_sha256",
 ]
 NARRATIVE_CORRECTION_HEADERS = [
     "event_id", "created_at_utc", "run_id", "seq", "chapter_id", "line_order",
@@ -893,12 +895,24 @@ def save_token_usage_events(
     return len(rows)
 
 
+def _diagnostic_cell(value):
+    # One oversized prompt must not prevent the entire diagnostic batch from saving.
+    if value is None:
+        return ""
+    if isinstance(value, str) and len(value.encode("utf-16-le")) > 98000:
+        import base64
+        import gzip
+        packed = "gzip+base64:" + base64.b64encode(gzip.compress(value.encode("utf-8"))).decode("ascii")
+        return packed if len(packed) <= 49000 else "[OVERSIZE: see scene_request_sha256]"
+    return value
+
+
 def save_openrouter_diagnostic_events(
     *, service_account_info: dict, run_id: str, events: list[dict],
     spreadsheet_id: str = "", spreadsheet_title: str = "MARY_CORE_PERSISTENCE",
     owner_email: str = "",
 ) -> int:
-    """Persist metadata and bounded refusal notices, never raw reasoning."""
+    """Persist diagnostic metadata and isolated scene requests, never response reasoning."""
     if not events:
         return 0
     book = open_or_create_book(
@@ -913,7 +927,7 @@ def save_openrouter_diagnostic_events(
             continue
         row = {**event, "run_id": str(event.get("run_id") or run_id)}
         fields = (row.get(mapping.get(key, key)) for key in OPENROUTER_DIAGNOSTIC_HEADERS)
-        rows.append(["" if value is None else value for value in fields])
+        rows.append([_diagnostic_cell(value) for value in fields])
     if rows:
         ws.append_rows(rows, value_input_option="RAW")
     return len(rows)

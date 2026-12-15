@@ -8,6 +8,8 @@ a *different* budget/effort, never with the same exhausted configuration.
 """
 
 from typing import Iterable
+import hashlib
+import json
 import inspect
 import logging
 from time import perf_counter
@@ -95,6 +97,38 @@ def _request_config(model: str, stage: str, requested_tokens: int, *, recovery: 
     return config
 
 
+def _scene_snapshot(payload: dict) -> dict:
+    """Snapshot only the writer's outbound body. Exclude transport headers and responses."""
+    messages = [{"role": m["role"], "content": m["content"]} for m in payload["messages"]]
+    config = {k: payload[k] for k in ("model", "temperature", "max_tokens") if k in payload}
+    for key, allowed in (("reasoning", ("enabled", "max_tokens", "effort")),
+                         ("provider", ("order", "ignore", "sort", "allow_fallbacks"))):
+        if isinstance(payload.get(key), dict):
+            config[key] = {k: payload[key][k] for k in allowed if k in payload[key]}
+
+    def encode(value):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+    prompt = "\n\n".join(m["content"] for m in messages)
+    context = ""
+    for message in messages:
+        _, marker, body = message["content"].partition("\n\nCONTEXTO ISOLADO\n")
+        if marker and message["role"] == "system":
+            try:
+                context = encode(json.loads(body))
+            except ValueError:
+                pass  # Keep the original messages even on an invalid context.
+            break
+    canonical = encode({**config, "messages": messages})
+    return {
+        "scene_prompt": prompt,
+        "scene_messages_json": encode(messages),
+        "scene_context_json": context,
+        "scene_config_json": encode(config),
+        "scene_request_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+    }
+
+
 def chat(
     *,
     api_key: str,
@@ -155,14 +189,21 @@ def chat(
                     ("REMOVE_REASONING", remove_reasoning),
                 ) if active]
                 strategy = "+".join(changes) or "REPEAT"
+            snapshot = {}
+            if stage == "REDACTOR_SCENE":
+                try:
+                    snapshot = _scene_snapshot(payload)
+                except (KeyError, AttributeError, TypeError, ValueError, RecursionError):
+                    _LOG.warning("SCENE_REQUEST_SNAPSHOT_ERROR")
             estimate = request_estimate(messages, config["max_tokens"])
             if not can_request(estimate):
-                record(make_usage_event(
+                event = make_usage_event(
                     model=candidate, call_type=stage, attempt=attempt + 1,
                     duration_ms=0, status="BUDGET_BLOCKED", http_status=None,
                     request_messages=messages, response=None,
                     error_code="INTERACTION_TOKEN_BUDGET", request_config=payload, retry_strategy=strategy,
-                ))
+                )
+                record({**event, **snapshot})
                 raise OpenRouterError("Orçamento de tokens da interação insuficiente para a próxima chamada.")
             try:
                 response = requests.post(
@@ -324,6 +365,6 @@ def chat(
                     request_config=payload, retry_strategy=strategy,
                 )
                 account_request(event, estimate)
-                record(event)
+                record({**event, **snapshot})
 
     raise OpenRouterError(f"Falha ao consultar OpenRouter: {last_error}")
