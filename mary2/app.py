@@ -3886,7 +3886,7 @@ if user_text:
                         allowed = {c: current[c] for c in ("action", "thought")}
                         messages.append({"role": "assistant", "content": render_mary_segments(allowed.items())})
                         labels = ", ".join(c for c in ("action", "thought") if c in targets)
-                        messages.append({"role": "system", "content":
+                        messages.append({"role": "user", "content":
                             "Revise somente os canais " + labels +
                             "; confira integralmente os guias isolados, elimine excessos e preserve os demais. "
                             "Não antecipe acontecimentos nem omita missões físicas autorizadas. "
@@ -3894,9 +3894,9 @@ if user_text:
                             "Se houver ação física pendente, descreva a execução concreta e completa, "
                             "com todos os agentes exigidos, não somente a intenção ou preparação."})
                         if "action" in targets and pending_actions:
-                            messages.append({"role": "system", "content":
-                                "AÇÕES PENDENTES DA DESCRIÇÃO-GUIA (execute e comprove na descrição):\n" +
-                                "\n".join(pending_actions)})
+                            messages[-1]["content"] += (
+                                "\n\nAÇÕES PENDENTES DA DESCRIÇÃO-GUIA (execute e comprove na descrição):\n" +
+                                "\n".join(pending_actions))
                     for format_attempt in range(2):
                         generated = chat(api_key=api_key, model=model, fallback_model=fallback,
                                          messages=messages, temperature=temperature if not format_attempt else 0.3,
@@ -3920,10 +3920,13 @@ if user_text:
                             return parts
                         if not format_attempt:
                             # Only isolated output and isolated guides are available here.
-                            messages = deepcopy(messages) + [
-                                {"role": "system", "content": "CORREÇÃO LOCAL DE FORMATO: " + issue +
-                                 " Confira a descrição-guia. Entregue somente os canais finais, sem exemplos, instruções ou duplicatas."}
-                            ]
+                            # Keep the last request technical and the context JSON intact.
+                            messages = deepcopy(messages)
+                            messages[-1]["content"] = (
+                                "CORREÇÃO LOCAL DE FORMATO: " + issue +
+                                " Confira a descrição-guia. Entregue somente os canais finais, sem exemplos, instruções ou duplicatas."
+                                + "\n\n" + messages[-1]["content"]
+                            )
                     raise OpenRouterError("Redator descritivo: " + issue)
 
                 def _generate_isolated_speech(parts, feedback=""):

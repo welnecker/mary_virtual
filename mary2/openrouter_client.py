@@ -114,7 +114,7 @@ def _scene_snapshot(payload: dict) -> dict:
     context = ""
     for message in messages:
         _, marker, body = message["content"].partition("\n\nCONTEXTO ISOLADO\n")
-        if marker and message["role"] == "system":
+        if marker and message["role"] in ("system", "user"):
             try:
                 context = encode(json.loads(body))
             except ValueError:

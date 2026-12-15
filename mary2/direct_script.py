@@ -1065,8 +1065,12 @@ def build_isolated_scene_messages(*, row, recent_messages=None, user_text="", us
         "A saída contém apenas os canais finais com conteúdo narrativo real; não copie instruções, "
         "exemplos, títulos de contexto, nomes de campos ou textos de preenchimento."
     )
-    return [{"role": "system", "content": contract + "\n\nCONTEXTO ISOLADO\n" +
-             json.dumps(context, ensure_ascii=False, default=str)}]
+    # Technical request only: no new participant or turn in the story.
+    return [
+        {"role": "system", "content": contract},
+        {"role": "user", "content": "Gere agora a cena desta linha.\n\nCONTEXTO ISOLADO\n"
+         + json.dumps(context, ensure_ascii=False, default=str)},
+    ]
 
 
 def build_direct_writer_prompt(
