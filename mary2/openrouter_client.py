@@ -16,6 +16,7 @@ from time import perf_counter
 
 import requests
 
+from provider_catalog import provider_slug
 from token_usage import _visible_text, _reasoning_exhausted
 from token_usage import account_request, can_request, classify_call, make_usage_event, record, request_estimate
 
@@ -152,12 +153,18 @@ def chat(
     stage = classify_call(caller.f_code.co_filename if caller else "", call_type=call_type)
     del caller
 
+    scene = stage == "REDACTOR_SCENE"
+    sent = 0
     for candidate in candidates:
-        # Keep at most two billed attempts per candidate.
+        # Only two distinct verified EMPTY_STOP failures unlock a third attempt.
+        excluded = []
+        unresolved = False
         recovery = False
         remove_reasoning = False
         provider_retry = False
-        for attempt in range(2):
+        for attempt in range(3 if scene else 2):
+            if scene and sent >= 3:
+                break
             started = perf_counter()
             response = None
             data: dict = {}
@@ -180,11 +187,15 @@ def chat(
                     "ignore": ["primalabs"],
                     "sort": "latency" if provider_retry else "throughput",
                 }
+            if excluded:
+                route = payload.setdefault("provider", {})
+                route["ignore"] = list(dict.fromkeys(route.get("ignore", []) + excluded))
             # Snapshot this attempt before error handling sets flags for the next one.
             if not attempt:
                 strategy = "INITIAL" if candidate == model else "FALLBACK_MODEL"
             else:
                 changes = [name for name, active in (
+                    ("EXCLUDE_EMPTY_STOP", bool(excluded)), ("SLUG_UNRESOLVED", unresolved),
                     ("PROVIDER_LATENCY", provider_retry), ("RECOVERY_CONFIG", recovery),
                     ("REMOVE_REASONING", remove_reasoning),
                 ) if active]
@@ -206,6 +217,7 @@ def chat(
                 record({**event, **snapshot})
                 raise OpenRouterError("Orçamento de tokens da interação insuficiente para a próxima chamada.")
             try:
+                sent += 1
                 response = requests.post(
                     OPENROUTER_URL,
                     headers={
@@ -244,6 +256,11 @@ def chat(
                 message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
                 content = _visible_text(message)
                 finish_reason = choice.get("finish_reason")
+                if scene and (message.get("refusal") or finish_reason == "content_filter"
+                              or choice.get("native_finish_reason") == "content_filter"):
+                    request_status = "INCOMPLETE_RESPONSE"
+                    error_code = "STRUCTURED_REFUSAL" if message.get("refusal") else "CONTENT_FILTER"
+                    raise OpenRouterError("Geração da cena interrompida: " + error_code)
                 if finish_reason in _INCOMPLETE_FINISH_REASONS:
                     # HTTP 200 and nonempty text do NOT mean successful
                     # generation. A truncated partial line cannot be handed
@@ -299,6 +316,15 @@ def chat(
                     f"modelo {candidate}, finish_reason={choice.get('finish_reason')}, "
                     f"max_tokens={config['max_tokens']})."
                 )
+                if scene and finish_reason == "stop" and sent < 3:
+                    slug = provider_slug(data.get("provider"), api_key)
+                    if slug and slug not in excluded:
+                        excluded.append(slug)
+                    elif attempt == 0:
+                        unresolved = True
+                    if attempt == 0 or len(excluded) == 2:
+                        continue
+                    break
                 if attempt == 0:
                     # For DeepSeek V4.1, cap thinking instead of increasing the
                     # total output budget. This also covers providers which ignore
@@ -350,6 +376,12 @@ def chat(
                         remove_reasoning = True
                         recovery = False
                     continue
+                break
+            except OpenRouterError as exc:
+                if error_code in ("CONTENT_FILTER", "STRUCTURED_REFUSAL"):
+                    raise
+                error_code = type(exc).__name__
+                last_error = exc
                 break
             except Exception as exc:
                 error_code = type(exc).__name__
