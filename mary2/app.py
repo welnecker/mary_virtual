@@ -95,7 +95,6 @@ from direct_script import (
     load_direct_info_board,
     load_direct_script_rows,
     mark_direct_line_emitted,
-    next_direct_script,
     record_direct_line_turn,
     register_direct_user_reply,
 )
@@ -2448,14 +2447,17 @@ navigation_script_mode = str(
     chapter_config_for_navigation.get("script_mode", "") or ""
 ).strip().lower()
 
+direct_ended = False
 if navigation_script_mode == "direct_sheet" and bool(
     st.session_state.story_state.get("narrative", {}).get("direct_script", {}).get("conflict_ended")
 ):
+    direct_ended = True
     st.success("Fim do roteiro — desfecho de conflito. Reinicie o capítulo para experimentar outro caminho.")
 elif navigation_script_mode == "direct_sheet" and bool(
     st.session_state.story_state.get("narrative", {}).get("direct_emotional_ending_blocked", False)
 ):
     st.divider()
+    direct_ended = True
     emotional_ending = st.session_state.story_state.get("narrative", {}).get("direct_emotion", {})
     if isinstance(emotional_ending, dict) and emotional_ending.get("rejected"):
         st.warning("Mary respeitou sua decisão de não se aproximar. A história se encerra aqui; retorne ou reinicie o capítulo para escolher outro caminho.")
@@ -2463,55 +2465,13 @@ elif navigation_script_mode == "direct_sheet" and bool(
         st.warning("Mary não gostou da sua atitude. Ela não deseja continuar esta história. Volte a uma etapa anterior ou reinicie o capítulo.")
 elif navigation_script_mode == "direct_sheet" and choice_ready:
     st.divider()
-    try:
-        catalog = load_direct_script_catalog(
-            service_account_info=persistence["service_account_info"],
-            spreadsheet_id=persistence["spreadsheet_id"],
-            worksheet_name=str(
-                chapter_config_for_navigation.get(
-                    "script_worksheet",
-                    "MINHA_SUGESTAO",
-                )
-                or "MINHA_SUGESTAO"
-            ),
-        ) if persistence else []
-        current_script_id = str(
-            chapter_config_for_navigation.get("script_name", "") or ""
-        ).strip()
-        next_script = next_direct_script(catalog, current_script_id)
-        if next_script:
-            next_script_id = str(next_script.get("script_id", "") or "").strip()
-            next_title = str(
-                next_script.get("script_name", next_script_id) or next_script_id
-            ).strip()
-            executable_rows = int(
-                next_script.get("executable_row_count", 0) or 0
-            )
-            st.subheader("Próximo capítulo")
-            st.caption(
-                f"{current_script_id} concluído. Próximo roteiro reconhecido na planilha: "
-                f"{next_script_id}."
-            )
-            if executable_rows <= 0:
-                st.warning(
-                    f"{next_script_id} já está catalogado pela planilha, mas ainda não possui "
-                    "Fala-guia preenchida. O avanço ficará disponível quando o roteiro tiver "
-                    "ao menos uma linha executável."
-                )
-            elif st.button(
-                f"Continuar: {next_title}",
-                key=f"direct_continue_{next_script_id}",
-                use_container_width=True,
-            ):
-                activate_direct_sheet_chapter(
-                    script_id=next_script_id,
-                    persistence=persistence,
-                )
-        else:
-            st.success("Roteiro concluído. Não há capítulo posterior cadastrado na MINHA_SUGESTAO.")
-    except Exception as exc:
-        st.error(f"Não foi possível localizar o próximo roteiro na planilha: {exc}")
+    direct_ended = True
+    st.success("Roteiro concluído.")
 
+if direct_ended:
+    if st.button("Voltar ao catálogo", key="direct_end_home", type="primary", use_container_width=True):
+        st.session_state.pop("publication_mode", None)
+        st.rerun()
 elif (
     navigation_script_mode != "direct_sheet"
     and chapter_ready_for_choice(chapter_id, chapter_turns, choice_ready)
