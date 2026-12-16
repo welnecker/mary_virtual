@@ -234,14 +234,10 @@ def render_gateway():
         if right.button("PROSSEGUIR", type="primary"):
             st.session_state["publication_index"] += 1
             st.rerun()
-    elif pos+1 < len(catalog):
-        nxt = catalog[pos+1]
-        available = enabled(nxt["FIXO"]) and bool(grouped.get(nxt["ROTEIRO"]))
-        if right.button("PROSSEGUIR", type="primary", disabled=not available):
-            st.session_state.update(publication_script=nxt["ROTEIRO"], publication_index=0)
-            st.rerun()
-        if not available:
-            st.info("Fim do capítulo. O próximo roteiro ainda não está disponível no modo fixo.")
     else:
-        st.success("Fim da história.")
+        st.success("Roteiro concluído.")
+        if right.button("Voltar ao catálogo", key="fixed_end_home", type="primary"):
+            for key in ("publication_mode", "publication_script", "publication_index"):
+                st.session_state.pop(key, None)
+            st.rerun()
     st.stop()
