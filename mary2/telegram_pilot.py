@@ -28,7 +28,8 @@ from direct_script import (
 )
 from direct_semantic_director import validate_direct_semantic_turn
 from generation_guard import validate_and_repair
-from token_usage import budget_status, interaction_budget
+from token_usage import budget_status, interaction_budget, private_call
+from cellular_engine import decide, dialogue_turn, dynamic, validate_script
 from scene_images import find_scene_image
 from direct_script import inline_sounds_from_guide
 from sound_display import telegram_sound_entities
@@ -67,6 +68,8 @@ def _audit_event(
     error_type: str = "",
 ) -> None:
     """Registro técnico best-effort; não grava texto, token, chat_id nem prompts."""
+    if state.get("transient"):
+        return
     try:
         creds, spreadsheet_id = _credentials()
         book = open_or_create_book(service_account_info=creds, spreadsheet_id=spreadsheet_id)
@@ -129,6 +132,7 @@ _OUTGOING_CALL = re.compile(
 _MESSAGE_NAME = r"(?-i:([A-ZÀ-Ý][a-zà-ÿ'’-]{1,39}(?:[ \t]+[A-ZÀ-Ý][a-zà-ÿ'’-]{1,39})?))\b"
 _MESSAGE_CHANNEL = r"(?:\s+(?:pelo|via|no)\s+Telegram)?"
 _MESSAGE_PATTERNS = [
+    re.compile(r"\b(?:localiza|abre|procura)\s+o\s+contato\s+(?:de|do|da)\s+" + _MESSAGE_NAME, re.I),
     re.compile(r"\b(?:mensagem|mensagens|chamada|ligação)" + _MESSAGE_CHANNEL
                + r"\s+(?:do|da|de)\s+(?!(?:voz|texto|vídeo|video|telegram|mary)\b)"
                + _MESSAGE_NAME, re.I),
@@ -411,6 +415,7 @@ def _send_scene_image(state: dict, row: dict, chat_id: int, *, hurt: bool = Fals
         _audit_event(state, "scene_image_error", order=order, error_type=type(exc).__name__)
 
 
+@private_call()
 @interaction_budget()
 def _generate(
     row: dict, rows: list[dict], history: list[dict],
@@ -425,6 +430,7 @@ def _generate(
     # originada pelo Streamlit. Não suprima a mensagem real do destinatário.
     if incoming and user_text.strip() and not history:
         active_row["interaction_mode"] = ""
+    goal = row.get("interlocutor_direction", "") if dynamic(row) else ""
     if outcome:
         # Respeita os dois ramos autorais da própria planilha; não inventa uma
         # missão nova para o roteiro quando a decisão já está escrita na linha.
@@ -465,7 +471,13 @@ def _generate(
             physical_memory=str(active_row.get("physical_memory") or ""),
             initial_description=str(active_row.get("initial_description") or ""),
             revelation_policy=str(active_row.get("revelation_policy") or ""),
+            **({"cellular_goal": goal} if goal else {}),
         )
+    if goal and user_text.strip():
+        turn = decide(understanding["cellular_intent"], memory.get("replies", 0),
+                      memory.get("delays", 0))
+        active_row = dialogue_turn(active_row, turn)
+        memory.update(replies=turn.replies, delays=turn.delays, decision=turn)
     prompt = build_direct_writer_prompt(
         row=active_row, all_rows=rows, recent_messages=history,
         user_text=user_text, active_interlocutor=interlocutor,
@@ -679,6 +691,7 @@ def _send_emotional_reply(
     return True
 
 
+@private_call()
 @interaction_budget()
 def _send_line(
     rows: list[dict], state: dict, chat_id: int, model: str,
@@ -690,7 +703,7 @@ def _send_line(
         "direct_script": deepcopy(state.get("direct_script"))
     }
     direct_state = ensure_direct_state(narrative, rows)
-    if user_text and state.get("history"):
+    if user_text and state.get("history") and not dynamic(current_direct_row(rows, direct_state) or {}):
         register_direct_user_reply(direct_state, rows, user_text)
     row = current_direct_row(rows, direct_state)
     if not row:
@@ -703,19 +716,26 @@ def _send_line(
             str(state.get("interlocutor") or "interlocutor"),
             str(row.get("speech_guide") or ""),
         )
-        if is_final and "ACEITE:" in str(row.get("speech_guide", "")).upper()
+        if is_final and not dynamic(row) and "ACEITE:" in str(row.get("speech_guide", "")).upper()
         else ""
     )
     memory = _call_memory(state)
+    if dynamic(row):
+        memory.update(replies=state.get("replies", 0), delays=state.get("delays", 0))
     speech = _generate(
         row, rows, list(state["history"]), user_text, model, outcome,
         incoming=bool(state.get("incoming")),
         interlocutor=str(state.get("interlocutor") or ""), memory=memory,
     )
     # A próxima entrada será interpretada na próxima linha do sub-roteiro.
+    turn = memory.pop("decision", None)
+    if dynamic(row) and user_text and turn is None:
+        raise RuntimeError("Decisão dinâmica ausente.")
+    continuing = dynamic(row) and (not turn or turn.status == "active")
     suggestion_row = rows[index + 1] if not is_final else None
     result = _send_confirmed_message(chat_id, speech, suggestion_row, sound_row=row)
-    mark_direct_line_emitted(direct_state, row, rows)
+    if not continuing:
+        mark_direct_line_emitted(direct_state, row, rows)
     state["direct_script"] = deepcopy(direct_state)
     state.update(memory)
     msg = result.get("result", {})
@@ -726,7 +746,9 @@ def _send_line(
     # O índice da próxima mensagem é derivado do cursor autoral, e não
     # de uma contagem independente do Telegram.
     state["index"] = int(direct_state["index"])
-    if is_final:
+    if turn:
+        state.update(status=turn.status, outcome=turn.result)
+    elif is_final and not continuing:
         state["final_speech_guide"] = str(row.get("speech_guide") or "")
         state["outcome"] = outcome
         if state.get("incoming"):
@@ -739,7 +761,7 @@ def _send_line(
             state["status"] = ("approved" if not outcome or outcome == "ACEITE"
                                else "rejected")
     _audit_event(
-        state, "subscript_completed" if is_final else "line_sent",
+        state, "subscript_completed" if is_final and not continuing else "line_sent",
         before="active",
         order=int(row.get("order") or 0),
         message_id=state["last_message_id"],
@@ -747,7 +769,16 @@ def _send_line(
     # A foto é complementar à fala já confirmada e ao estado já avançado.
     # Não substituir last_message_id pelo ID da foto: uma resposta do usuário
     # enviada entre fala e foto continua elegível para o próximo turno.
-    _send_scene_image(state, row, chat_id)
+    if not dynamic(row) or not user_text:
+        _send_scene_image(state, row, chat_id)
+    if turn and turn.status != "active":
+        _discard_dialogue(state, turn.status)
+
+
+def _discard_dialogue(state, status):
+    trigger = state.get("trigger_id")
+    state.clear()
+    state.update(trigger_id=trigger, status=status, transient=True)
 
 
 def telegram_call_status(trigger_id: str) -> str:
@@ -761,9 +792,10 @@ def telegram_call_status(trigger_id: str) -> str:
 def release_telegram_call(trigger_id: str) -> None:
     """Libera o bot para mensagens espontâneas após o retorno à cena principal."""
     state = _state()
-    if state.get("trigger_id") == trigger_id and state.get("status") == "approved":
+    if state.get("trigger_id") == trigger_id and state.get("status") in {"approved", "declined"}:
         state["status"] = "finished"
         _audit_event(state, "parent_resumed", before="approved", after="finished")
+        _discard_dialogue(state, "finished")
 
 
 def recheck_rejected_encounter(model: str) -> str:
@@ -825,12 +857,14 @@ def ensure_telegram_call(
         )
     # Verificar a existência do roteiro antes de travar a linha principal.
     rows = _rows(script_name, worksheet)
+    validate_script(rows)
     chat_id = _allowed_chat()
     offset = _latest_offset()  # Mensagens anteriores ao gatilho não contam.
     state.clear()
     state.update({
         "index": 0, "history": [], "offset": offset, "last_message_id": 0,
         "status": "waiting" if incoming else "starting",
+        "transient": dynamic(rows[-1]),
         "script_name": script_name, "worksheet_name": worksheet,
         "trigger_id": trigger_id, "incoming": incoming,
         "interlocutor": interlocutor, "marker": marker,
@@ -860,9 +894,10 @@ def ensure_telegram_call(
         _audit_event(state, "processing_error", before="starting", order=1,
                      error_type=state["error_type"])
         raise
-    state["status"] = "active"
-    _audit_event(state, "call_initiated", before="idle", after="active")
-    return "active"
+    if state["status"] == "starting":
+        state["status"] = "active"
+    _audit_event(state, "call_initiated", before="idle", after=state["status"])
+    return state["status"]
 
 
 def _restart_call(model: str) -> None:
@@ -893,11 +928,12 @@ def _start_received(event: dict, model: str) -> None:
     temporary = deepcopy(state)
     temporary["status"] = "starting"
     # O texto que ativou a chamada é a entrada REAL da linha 1.
-    if not _send_emotional_reply(
+    if dynamic(rows[-1]) or not _send_emotional_reply(
         rows[0], rows, temporary, chat_id, model, user_text
     ):
         _send_line(rows, temporary, chat_id, model, user_text)
-    temporary["offset"] = int(event["update_id"]) + 1
+    if "history" in temporary:
+        temporary["offset"] = int(event["update_id"]) + 1
     if temporary["status"] == "starting":
         temporary["status"] = "active"
     state.clear()
@@ -908,6 +944,7 @@ def _start_received(event: dict, model: str) -> None:
     )
 
 
+@private_call()
 @interaction_budget()
 def _check_reply(model: str) -> str:
     state = _state()
@@ -937,10 +974,14 @@ def _check_reply(model: str) -> str:
             return "Chamada recebida; Mary iniciou o sub-roteiro autorizado."
         rows = _rows(str(state["script_name"]), str(state["worksheet_name"]))
         row = rows[int(state["index"])]
+        validate_script(rows)
+        if state.get("transient") and not dynamic(rows[-1]):
+            raise RuntimeError("O roteiro dinâmico mudou durante a chamada.")
         user_text = str(event["message"]["text"])
-        if not _send_emotional_reply(row, rows, state, chat_id, model, user_text):
+        if dynamic(rows[-1]) or not _send_emotional_reply(row, rows, state, chat_id, model, user_text):
             _send_line(rows, state, chat_id, model, user_text)
-        state["offset"] = int(event["update_id"]) + 1
+        if "history" in state:
+            state["offset"] = int(event["update_id"]) + 1
         _audit_event(
             state, "incoming_processed", before=status,
             update_id=int(event["update_id"]),
@@ -993,7 +1034,7 @@ def render_telegram_sidebar(model: str) -> None:
     interlocutor = str(state.get("interlocutor") or "(não definido)")
     if status == "idle":
         st.caption("Sem chamada pendente. A coluna TELEGRAM do roteiro mãe controla a ativação.")
-    else:
+    elif status not in {"finished", "approved", "declined"}:
         st.caption(
             f"Sub-roteiro {script_name} · personagem {interlocutor} · "
             f"próxima linha {int(state.get('index', 0)) + 1}"
@@ -1004,6 +1045,8 @@ def render_telegram_sidebar(model: str) -> None:
         st.info("Conversa em andamento. O roteiro mãe permanece suspenso.")
     elif status == "approved":
         st.success("Sub-roteiro concluído; preparando retorno à cena principal.")
+    elif status == "declined":
+        st.info("Conversa encerrada por recusa definitiva.")
     elif status == "finished":
         st.caption("Chamada encerrada; aguarde o próximo gatilho do roteiro mãe.")
     elif status == "rejected":

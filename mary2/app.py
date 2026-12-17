@@ -42,6 +42,7 @@ sys.path.insert(0, _MARY2_DIR)
 
 import streamlit as st
 from access_gate import password_fingerprint, password_matches
+from direct_script import end_after_cellular_refusal
 from telegram_pilot import (
     render_telegram_sidebar,
     ensure_telegram_call,
@@ -2448,7 +2449,12 @@ navigation_script_mode = str(
 ).strip().lower()
 
 direct_ended = False
-if navigation_script_mode == "direct_sheet" and bool(
+if navigation_script_mode == "direct_sheet" and st.session_state.story_state.get(
+    "narrative", {}
+).get("direct_script", {}).get("cellular_ended"):
+    direct_ended = True
+    st.success("Fim do roteiro. Reinicie o capítulo para experimentar outro caminho.")
+elif navigation_script_mode == "direct_sheet" and bool(
     st.session_state.story_state.get("narrative", {}).get("direct_script", {}).get("conflict_ended")
 ):
     direct_ended = True
@@ -2579,7 +2585,7 @@ telegram_ready = telegram_parent_line_emitted(
 )
 telegram_state = telegram_call_status(telegram_trigger_id) if telegram_target else "idle"
 
-if telegram_ready and telegram_state != "approved":
+if telegram_ready and telegram_state not in {"approved", "declined"}:
     user_text = None
     if telegram_state == "idle":
         try:
@@ -2615,13 +2621,16 @@ if telegram_ready and telegram_state != "approved":
             "Chamada ainda não concluída. Confira o painel Telegram; "
             "a progressão principal permanece bloqueada."
         )
-elif automatic_emitted or (telegram_ready and telegram_state == "approved"):
+elif automatic_emitted or (telegram_ready and telegram_state in {"approved", "declined"}):
     # Retorno ao roteiro mãe sem gerar uma intervenção fictícia do usuário.
     user_text = None
     telegram_approved = bool(telegram_ready and telegram_state == "approved")
+    declined = telegram_ready and telegram_state == "declined"
     labels = conflict_button_labels(direct_ui_row) if ui_state.get("authorial_choices") else None
     selected_route = ""
-    if labels:
+    if declined:
+        advance_clicked = True
+    elif labels:
         left, right = st.columns(2)
         if left.button(labels[0], key=f"main_choice_{telegram_trigger_id or _chapter_id()}_{direct_ui_row.get('order')}", use_container_width=True, type="primary"):
             selected_route = "main"
@@ -2643,7 +2652,10 @@ elif automatic_emitted or (telegram_ready and telegram_state == "approved"):
                 chapter=ui_chapter,
                 force_refresh=True,
             )
-            if automatic_emitted:
+            if declined:
+                end_after_cellular_refusal(ui_state, navigation_rows)
+                advanced = True
+            elif automatic_emitted:
                 advanced = advance_emitted_automatic_line(ui_state, navigation_rows, choice=selected_route, expected_labels=labels)
             elif telegram_awaiting_emitted and telegram_approved:
                 # O sub-roteiro concluído satisfaz a espera da linha mãe
@@ -2671,7 +2683,7 @@ elif automatic_emitted or (telegram_ready and telegram_state == "approved"):
                         scene_state=st.session_state.scene_state,
                         story_state=st.session_state.story_state,
                     )
-                if telegram_approved:
+                if telegram_approved or declined:
                     release_telegram_call(telegram_trigger_id)
                 st.rerun()
         except Exception as exc:

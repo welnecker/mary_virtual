@@ -667,7 +667,7 @@ def ensure_direct_state(narrative: dict, rows: list[dict]) -> dict:
         if state.get("awaiting_reply_order"):
             state["automatic_emitted_order"] = int(state["awaiting_reply_order"])
             state["awaiting_reply_order"] = 0
-        if state.get("conflict_ended"):
+        if state.get("conflict_ended") or state.get("cellular_ended"):
             state.update(index=len(rows), current_order=0, completed=True,
                          automatic_emitted_order=0, awaiting_reply_order=0)
             return state
@@ -725,6 +725,12 @@ def ensure_direct_state(narrative: dict, rows: list[dict]) -> dict:
         state["completed"] = bool(state.get("completed", False)) and not rows
 
     return state
+
+
+def end_after_cellular_refusal(state: dict, rows: list[dict]) -> None:
+    """Terminal marker survives resuming or appending rows, without storing the chat."""
+    state.update(cellular_ended=True, index=len(rows), completed=True, current_order=0,
+                 automatic_emitted_order=0, awaiting_reply_order=0, line_dialogue=[])
 
 
 def register_direct_user_reply(
