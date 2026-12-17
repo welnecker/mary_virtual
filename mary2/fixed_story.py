@@ -60,10 +60,55 @@ def media(value, folders):
             return str(path)
     return None
 
+def scene_zoom(source, key):
+    """Local browser zoom, with no Streamlit rerun or change to the story."""
+    suffix = Path(urlsplit(str(source)).path).suffix.lower()
+    mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+            ".webp": "image/webp", ".gif": "image/gif"}.get(suffix)
+    if not mime and not urlsplit(str(source)).scheme:
+        return
+    try:
+        src = html.escape(_cover_uri(str(source), mime), quote=True)
+    except OSError:
+        return
+    buttons = "".join(
+        f'<label><input type="radio" name="zoom-{key}" value="{size}"'
+        + (" checked" if size == 100 else "")
+        + f'><span>{title}</span></label>'
+        for size, title in [(100, "Ajustar"), (150, "150%"), (200, "200%"), (300, "300%")]
+    )
+    st.markdown(
+        '<style>'
+        '.mary-reader summary{cursor:pointer;font-weight:600;padding:.4rem;}'
+        '.mary-reader[open]{position:fixed;inset:0;width:100vw;height:100dvh;max-width:none;z-index:2147483646;background:#15161a;color:white;'
+        'padding:12px;display:flex;flex-direction:column;box-sizing:border-box;}'
+        '.mary-reader[open] summary{color:white;text-align:right;}'
+        '.mary-reader[open] .mr-open,.mary-reader:not([open]) .mr-close{display:none;}'
+        '.mr-tools{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;padding:6px;}'
+        '.mr-tools label{cursor:pointer;position:relative;color:white;}'
+        '.mr-tools input{position:absolute;opacity:0;}'
+        '.mr-tools span{display:block;padding:5px 9px;border:1px solid #888;border-radius:7px;}'
+        '.mr-tools input:checked+span{background:white;color:#15161a;}'
+        '.mr-tools input:focus-visible+span{outline:2px solid #76cfff;}'
+        '.mr-view{height:calc(100dvh - 140px);overflow:auto;overscroll-behavior:contain;}'
+        '.mr-view img{display:block;width:100%;height:auto;max-width:none!important;max-height:none!important;}'
+        '.mr-tools:has(input[value="150"]:checked)+.mr-view img{width:150%;}'
+        '.mr-tools:has(input[value="200"]:checked)+.mr-view img{width:200%;}'
+        '.mr-tools:has(input[value="300"]:checked)+.mr-view img{width:300%;}'
+        '</style>'
+        '<details class="mary-reader"><summary><span class="mr-open">🔍 Ampliar imagem</span>'
+        '<span class="mr-close">Fechar ×</span></summary>'
+        f'<div class="mr-tools">{buttons}</div>'
+        f'<div class="mr-view" tabindex="0"><img loading="lazy" src="{src}" alt="Cena ampliada"></div>'
+        '</details>', unsafe_allow_html=True,
+    )
+
+
 def show_image(value):
     source = media(value, ("scenes", "covers"))
     if source:
         st.image(source, use_container_width=True)
+        scene_zoom(source, "fixed")
 
 def cover_sources(value):
     """Resolve local sibling WebM/WebP; remote URLs are used as declared."""
