@@ -97,8 +97,17 @@ def install_scene_zoom():
     });
   }
   function wheel(e) {
-    if (!e.ctrlKey || !e.deltaY) return;
     const img = e.target.closest?.('img');
+    if (!e.ctrlKey) {
+      if (!active || active.img !== img || !expanded(img)) return;
+      e.preventDefault();
+      const unit = e.deltaMode === 1 ? 18 : e.deltaMode === 2 ? active.rect.height * .9 : 1;
+      active.x -= unit * (e.shiftKey ? (e.deltaX || e.deltaY) : e.deltaX || 0);
+      if (!e.shiftKey) active.y -= unit * e.deltaY;
+      draw();
+      return;
+    }
+    if (!e.deltaY) return;
     if (!expanded(img)) return;
     e.preventDefault();
     if (active?.img !== img) {
