@@ -229,7 +229,7 @@ def _require_access_password() -> None:
 
 _require_access_password()
 
-from fixed_story import render_gateway, scene_zoom
+from fixed_story import render_gateway
 render_gateway()
 
 _LOG = logging.getLogger(__name__)
@@ -2381,7 +2381,7 @@ except Exception as exc:
     st.error(f"Erro inesperado ao abrir capítulo: {exc}")
 
 
-for scene_index, record in enumerate(st.session_state.turn_records):
+for record in st.session_state.turn_records:
     if record.get("direction"):
         st.caption("🎬 " + record["direction"])
     if record.get("caption"):
@@ -2409,7 +2409,6 @@ for scene_index, record in enumerate(st.session_state.turn_records):
                 with Image.open(scene_image) as source:
                     frame = source.convert("RGB")
                 st.image(frame, use_container_width=True)
-                scene_zoom(scene_image, scene_index)
             except (OSError, ValueError) as exc:
                 _LOG.warning("Imagem de cena inválida %s: %s", scene_image.name, exc)
         with text_col:
