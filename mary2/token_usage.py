@@ -255,6 +255,16 @@ def make_usage_event(*, model: str, call_type: str, attempt: int,
     }
 
 
+@contextmanager
+def private_call():
+    """Keep budget checks, but do not forward cellular requests to audit sinks."""
+    token = _SINK.set(None)
+    try:
+        yield
+    finally:
+        _SINK.reset(token)
+
+
 def record(event: dict) -> None:
     """Accounting must never interfere with a successful narrative response."""
     sink = _SINK.get()
