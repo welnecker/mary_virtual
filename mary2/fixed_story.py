@@ -60,55 +60,99 @@ def media(value, folders):
             return str(path)
     return None
 
-def scene_zoom(source, key):
-    """Local browser zoom, with no Streamlit rerun or change to the story."""
-    suffix = Path(urlsplit(str(source)).path).suffix.lower()
-    mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-            ".webp": "image/webp", ".gif": "image/gif"}.get(suffix)
-    if not mime and not urlsplit(str(source)).scheme:
-        return
-    try:
-        src = html.escape(_cover_uri(str(source), mime), quote=True)
-    except OSError:
-        return
-    buttons = "".join(
-        f'<label><input type="radio" name="zoom-{key}" value="{size}"'
-        + (" checked" if size == 100 else "")
-        + f'><span>{title}</span></label>'
-        for size, title in [(100, "Ajustar"), (150, "150%"), (200, "200%"), (300, "300%")]
-    )
-    st.markdown(
-        '<style>'
-        '.mary-reader summary{cursor:pointer;font-weight:600;padding:.4rem;}'
-        '.mary-reader[open]{position:fixed;inset:0;width:100vw;height:100dvh;max-width:none;z-index:2147483646;background:#15161a;color:white;'
-        'padding:12px;display:flex;flex-direction:column;box-sizing:border-box;}'
-        '.mary-reader[open] summary{color:white;text-align:right;}'
-        '.mary-reader[open] .mr-open,.mary-reader:not([open]) .mr-close{display:none;}'
-        '.mr-tools{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;padding:6px;}'
-        '.mr-tools label{cursor:pointer;position:relative;color:white;}'
-        '.mr-tools input{position:absolute;opacity:0;}'
-        '.mr-tools span{display:block;padding:5px 9px;border:1px solid #888;border-radius:7px;}'
-        '.mr-tools input:checked+span{background:white;color:#15161a;}'
-        '.mr-tools input:focus-visible+span{outline:2px solid #76cfff;}'
-        '.mr-view{height:calc(100dvh - 140px);overflow:auto;overscroll-behavior:contain;}'
-        '.mr-view img{display:block;width:100%;height:auto;max-width:none!important;max-height:none!important;}'
-        '.mr-tools:has(input[value="150"]:checked)+.mr-view img{width:150%;}'
-        '.mr-tools:has(input[value="200"]:checked)+.mr-view img{width:200%;}'
-        '.mr-tools:has(input[value="300"]:checked)+.mr-view img{width:300%;}'
-        '</style>'
-        '<details class="mary-reader"><summary><span class="mr-open">🔍 Ampliar imagem</span>'
-        '<span class="mr-close">Fechar ×</span></summary>'
-        f'<div class="mr-tools">{buttons}</div>'
-        f'<div class="mr-view" tabindex="0"><img loading="lazy" src="{src}" alt="Cena ampliada"></div>'
-        '</details>', unsafe_allow_html=True,
-    )
+def install_scene_zoom():
+    """Attach one browser-side listener to Streamlit's native fullscreen images."""
+    import streamlit.components.v1 as components
+    components.html(r"""<script>
+(() => {
+  const win = window.parent, doc = win.document;
+  win.__maryZoomCleanup?.();
+  let active, drag;
+  const clamp = (v, limit) => Math.max(-limit, Math.min(limit, v));
+  function reset() {
+    if (!active) return;
+    const {img, original} = active;
+    Object.assign(img.style, original);
+    active = drag = null;
+  }
+  function expanded(img) {
+    if (!img?.isConnected || !img.closest('[data-testid="stImage"],.stImage')) return false;
+    for (let p = img.parentElement; p && p !== doc.body; p = p.parentElement) {
+      if (p.matches('[data-testid="stApp"],.stApp')) break;
+      if (p.matches('dialog[open],[role="dialog"],[data-testid="stFullScreenFrame"],:fullscreen')) return true;
+      if (win.getComputedStyle(p).position === 'fixed' && p.clientWidth >= win.innerWidth * .85 &&
+          p.clientHeight >= win.innerHeight * .85) return true;
+    }
+    return false;
+  }
+  function draw() {
+    const a = active, r = a.rect, z = a.zoom;
+    a.x = clamp(a.x, r.width * (z-1)/2);
+    a.y = clamp(a.y, r.height * (z-1)/2);
+    const dx = r.width*(z-1)/2, dy = r.height*(z-1)/2;
+    Object.assign(a.img.style, {
+      transformOrigin:'center', transform:'translate('+a.x+'px,'+a.y+'px) scale('+z+')',
+      clipPath:'inset('+[dy-a.y,dx+a.x,dy+a.y,dx-a.x].map(v=>v/z+'px').join(' ')+')',
+      cursor:drag?'grabbing':'grab', transition:'none'
+    });
+  }
+  function wheel(e) {
+    if (!e.ctrlKey || !e.deltaY) return;
+    const img = e.target.closest?.('img');
+    if (!expanded(img)) return;
+    e.preventDefault();
+    if (active?.img !== img) {
+      reset();
+      const original = {};
+      for (const k of ['transformOrigin','transform','clipPath','cursor','transition']) original[k]=img.style[k];
+      active = {img, original, rect:img.getBoundingClientRect(), zoom:1, x:0, y:0};
+    }
+    const a = active, r = a.rect;
+    const next = Math.min(8, Math.max(1, a.zoom * (e.deltaY<0 ? 1.2 : 1/1.2)));
+    if (next <= 1.00001) return reset();
+    const ratio = next/a.zoom;
+    a.x = ratio*a.x + (1-ratio)*(e.clientX-r.left-r.width/2);
+    a.y = ratio*a.y + (1-ratio)*(e.clientY-r.top-r.height/2);
+    a.zoom = next;
+    draw();
+  }
+  const handlers = {
+    wheel,
+    mousedown(e) {
+      if (!active || e.target !== active.img) return reset();
+      if (e.button !== 0) return;
+      e.preventDefault();
+      drag = [e.clientX-active.x,e.clientY-active.y];
+      draw();
+    },
+    mousemove(e) {
+      if (!drag) return;
+      if (!e.buttons) drag=null;
+      else { active.x=e.clientX-drag[0]; active.y=e.clientY-drag[1]; }
+      draw();
+    },
+    mouseup() { if (drag) { drag=null; draw(); } },
+    dblclick(e) { if (e.target===active?.img) reset(); },
+    keydown(e) { if (e.key==='Escape') reset(); },
+    fullscreenchange:reset
+  };
+  for (const [name, fn] of Object.entries(handlers))
+    doc.addEventListener(name,fn,{capture:true,passive:false});
+  win.addEventListener('resize',reset);
+  win.__maryZoomCleanup = () => {
+    reset();
+    for (const [name, fn] of Object.entries(handlers)) doc.removeEventListener(name,fn,true);
+    win.removeEventListener('resize',reset);
+  };
+  window.addEventListener('pagehide',win.__maryZoomCleanup,{once:true});
+})();
+</script>""", height=0, scrolling=False)
 
 
 def show_image(value):
     source = media(value, ("scenes", "covers"))
     if source:
         st.image(source, use_container_width=True)
-        scene_zoom(source, "fixed")
 
 def cover_sources(value):
     """Resolve local sibling WebM/WebP; remote URLs are used as declared."""
@@ -188,6 +232,7 @@ def show_cover(value, synopsis=""):
 
 def render_gateway():
     """Return only in interactive mode; otherwise render and stop runtime."""
+    install_scene_zoom()
     if st.session_state.get("publication_mode") == "interactive":
         if st.sidebar.button("Voltar ao catálogo", key="publication_home"):
             st.session_state.pop("publication_mode", None)
