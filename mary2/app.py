@@ -64,7 +64,7 @@ from chapters import (
 )
 from director import direct_scene
 from direct_semantic_director import (
-    validate_direct_semantic_turn, trim_authorial_speech_tail, previous_published_segment,
+    validate_direct_semantic_turn, normalize_authorial_speech, trim_authorial_speech_tail, previous_published_segment,
 )
 from generation_guard import validate_and_repair, isolated_authorial_pending
 from emotional_contract import assessment_messages, normalize_assessment, conflict_snapshot, literal_evidence
@@ -3924,7 +3924,7 @@ if user_text:
                         model_audit["retry_messages"] = deepcopy(messages)
                     else:
                         model_audit["messages"] = deepcopy(messages)
-                    return result["speech"]
+                    return normalize_authorial_speech(direct_row, result["speech"])
 
                 scene_parts = _generate_isolated_scene()
                 scene_parts["speech"] = _generate_isolated_speech(scene_parts)

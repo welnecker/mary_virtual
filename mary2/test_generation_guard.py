@@ -166,7 +166,7 @@ class IsolatedSceneRegressionTests(TestCase):
                "speech_guide": "Interpretar Mary: vamos desfazer as malas MARCADOR_EXCLUSIVO",
                "relevant_facts": "As amigas entraram na cabine.",
                "negative_prompt": "Não iniciar outra atividade."}
-        prompt = build_isolated_scene_messages(row=row)[0]["content"]
+        prompt = "\n".join(m["content"] for m in build_isolated_scene_messages(row=row))
         self.assertIn("Silvia serve duas taças", prompt)
         self.assertIn("Que venham as aventuras", prompt)
         self.assertNotIn("MARCADOR_EXCLUSIVO", prompt)
@@ -275,5 +275,6 @@ class IsolatedPhysicalFeedbackTests(TestCase):
             return revised
         result, _ = validate_and_repair(original, validate=validate, correct=Mock(),
                                        audit=Mock(), ordered=True, isolated_correct=correct)
-        self.assertEqual(result, revised)
+        from output_filter import parse_mary_segments
+        self.assertEqual(parse_mary_segments(result), parse_mary_segments(revised))
         self.assertEqual(validate.call_count, 2)

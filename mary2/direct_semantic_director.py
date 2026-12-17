@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from itertools import groupby
 import re
 import time
 
@@ -291,6 +292,55 @@ def _spoken_moves(text: str) -> list[dict]:
     return moves
 
 
+def normalize_authorial_speech(row: dict, speech: str) -> str:
+    """Remove rótulos redundantes apenas com pareamento único entre grupos."""
+    if not row.get("_authorial_choices") or not is_automatic_direct_row(row):
+        return speech
+    expected = [normalize_dialogue_name(name)
+                for name in authored_dialogue_speakers(row.get("speech_guide", ""))]
+    if not expected:
+        return speech
+    lines = speech.splitlines(keepends=True)
+    groups = []
+    for i, line in enumerate(lines):
+        if re.match(r"^\s*\[", line):
+            return speech
+        moves = _spoken_moves(line)
+        if not moves:
+            if line.strip() and not groups:
+                return speech
+            continue
+        name = normalize_dialogue_name(moves[0]["speaker"])
+        if not groups or groups[-1][0] != name:
+            groups.append((name, []))
+        groups[-1][1].append(i)
+
+    guide_groups = [(key, len(list(run))) for key, run in groupby(expected)]
+    if len(groups) != len(guide_groups):
+        return speech
+    changed = False
+    for (name, positions), (speaker, count) in zip(groups, guide_groups):
+        if name != speaker or (count > 1 and len(positions) != count):
+            # Duas falas autorais seguidas do mesmo personagem têm fronteira ambígua.
+            return speech
+        if count == 1:
+            for i in positions[1:]:
+                prefix, body = lines[i].split(":", 1)
+                if prefix.count("**") % 2:
+                    if not body.startswith("**"):
+                        return speech
+                    body = body[2:]
+                lines[i] = body.lstrip(" \t")
+                changed = True
+    if not changed:
+        return speech
+    result = "".join(lines)
+    # Uma continuação como "Outro Nome: ..." não pode criar um novo interlocutor.
+    if [normalize_dialogue_name(s) for s in _spoken_sequence(result)] != expected:
+        return speech
+    return result
+
+
 def trim_authorial_speech_tail(row: dict, speech: str) -> str:
     """Remove só um excedente final nominal inequívoco; não reescreve falas."""
     if not row.get("_authorial_choices") or not is_automatic_direct_row(row):
@@ -312,6 +362,9 @@ def trim_authorial_speech_tail(row: dict, speech: str) -> str:
         elif not starts and line.strip():
             return speech
     if len(names) <= len(expected) or names[:len(expected)] != expected:
+        return speech
+    # Nunca corte a continuação da última fala ou uma participação desconhecida.
+    if names[len(expected)] == expected[-1] or any(name not in expected for name in names):
         return speech
     # Verify the full parser agrees with the raw line boundaries.
     if names != [normalize_dialogue_name(move["speaker"]) for move in _spoken_moves(speech)]:
@@ -519,7 +572,8 @@ def validate_direct_semantic_turn(
         if dialogue_validation["missing"]:
             issues.append("Participações ausentes: " + ", ".join(dialogue_validation["missing"]))
         elif not dialogue_validation["order_ok"]:
-            issues.append("Sequência verbal autoral incorreta.")
+            issues.append("Sequência verbal autoral incorreta. Recebida: " +
+                          " → ".join(dialogue_validation["actual"]) + ".")
         if positional:
             issues.append("Cada movimento deve ocupar sua posição, sem fundir, acrescentar ou deslocar participações. " +
                           " | ".join(f"{item['id']} {item['speaker']}: {item['direction']}" for item in expected_moves))
@@ -639,7 +693,10 @@ def validate_direct_semantic_turn(
                        for guide in expected_moves)
            + "\nA sequência nominal já foi conferida pelo Python. Pareie fala_N com a N-ésima "
              "participação da RESPOSTA ATUAL DE MARY abaixo, incluindo continuações; "
-             "julgue a intenção e cite somente a participação correspondente."
+             "Julgue a intenção e cite um trecho literal curto da participação correspondente. "
+             "Quando o guia orientar uma interpretação livre, confira os fatos e requisitos explícitos "
+             "em todos os parágrafos dessa fala. Aceite formulações próprias compatíveis com as memórias. "
+             "Não exija que as instruções ao intérprete sejam ditas pelo personagem."
            if positional else "")
         + ("\nMODO AUTOMÁTICO: o roteiro autoriza as falas nominais indicadas, inclusive do personagem habitualmente controlado pelo usuário; não as atribua ao usuário real."
            if automatic_row else "\nMODO MANUAL/BLOQUEADO: preserve o controle exclusivo do personagem do usuário: " + (user_character or "(identidade não informada)"))

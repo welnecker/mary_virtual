@@ -1273,6 +1273,12 @@ def build_direct_writer_prompt(
             if authored_speakers else ""
         )
         + (
+            "Dentro de uma mesma participação, use quantos parágrafos forem naturais, sem repetir o nome. "
+            "Se a orientação pedir improvisação, desenvolva a fala com palavras próprias, respeitando "
+            "os fatos conhecidos e a missão da posição. Não verbalize instruções editoriais.\n"
+            if row.get("_authorial_choices") and automatic_line and authored_speakers else ""
+        )
+        + (
             "Cada linha representa um segmento de uma conversa contínua. "
             "Encerre o diálogo na última participação autoral. "
             "O contexto inicial e os acontecimentos anteriores fornecem o conhecimento já disponível. "
