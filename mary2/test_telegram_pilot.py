@@ -68,9 +68,7 @@ class TelegramNarrativeContractTest(unittest.TestCase):
                     ["3", script_name, "Responder", "Contexto específico", "", "", ""],
                     ["4", script_name, "Responder", "", "", "", ""],
                 ]
-                client = unittest.mock.Mock()
-                client.open_by_key.return_value.worksheet.return_value = worksheet
-                with patch.object(tg.gspread, "service_account_from_dict", return_value=client):
+                with patch("direct_script.read_authorial_values", return_value=worksheet.get_all_values.return_value):
                     rows = tg.load_direct_script_rows(
                         service_account_info={"test": True}, spreadsheet_id="test",
                         worksheet_name=worksheet_name, script_name=script_name,
@@ -135,7 +133,8 @@ class TelegramNarrativeContractTest(unittest.TestCase):
         }}}
         with patch.object(tg.st, "session_state", session), \
              patch.object(tg, "_credentials", return_value=({"type":"service_account"}, "sheet")), \
-             patch.object(tg.gspread, "service_account_from_dict", return_value=client):
+             patch.object(tg, "open_or_create_book", return_value=book), \
+             patch.object(tg, "_ensure_worksheet", return_value=worksheet) as ensure:
             tg._audit_event(
                 state, "incoming_processed", before="waiting", after="active",
                 order=2, update_id=123,
@@ -150,7 +149,7 @@ class TelegramNarrativeContractTest(unittest.TestCase):
         self.assertEqual(record["telegram_update_id"], "123")
         self.assertNotIn("text", tg._AUDIT_HEADERS)
         self.assertNotIn("token", " ".join(tg._AUDIT_HEADERS))
-        book.worksheet.assert_called_once_with("TELEGRAM_AUDIT")
+        ensure.assert_called_once_with(book, "TELEGRAM_AUDIT", tg._AUDIT_HEADERS)
 
     def test_audit_failure_does_not_interrupt_calls(self):
         state = _state()
@@ -619,7 +618,10 @@ class TelegramNarrativeContractTest(unittest.TestCase):
              patch.object(tg, "_send_confirmed_message", return_value={"result": {"message_id": 70}}), \
              patch.object(tg, "_audit_event"):
             tg._send_line(rows, state, 123, "fake-model", "Peço desculpas.")
-        self.assertEqual(state["index"], 1)
+        # A resposta de reparação emite a linha 1. O cursor só avança após nova fala.
+        self.assertEqual(state["direct_script"]["awaiting_reply_order"], 1)
+        tg.register_direct_user_reply(state["direct_script"], rows, "Tudo certo.")
+        self.assertEqual(state["direct_script"]["index"], 1)
 
     def test_emotional_send_failure_does_not_consume_attempt(self):
         rows = self._loop_rows()
