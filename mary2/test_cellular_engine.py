@@ -174,3 +174,35 @@ class Dialogue(unittest.TestCase):
         self.assertEqual(tg._state()["status"], "approved")
         self.assertIn("Encerre agora", self.director.call_args.kwargs["row"]["speech_guide"])
         self.assertNotIn("history", tg._state())
+
+    def test_literal_opening_and_dynamic_reply(self):
+        self.rows[0]["speech_guide"] = "Literal Mary: Cadê você?! 😡"
+        self.rows[1]["user_suggestion"] = "Explique a demora."
+        self.assertEqual(self.start(), "active")
+        self.start()
+        self.send.assert_called_once()
+        self.assertEqual(self.send.call_args.args[1], "Cadê você?! 😡")
+        self.assertEqual(self.send.call_args.args[2], self.rows[1])
+        self.writer.assert_not_called()
+        self.director.assert_not_called()
+        self.assertEqual(tg._state()["history"], [{"role": "assistant", "content": "Cadê você?! 😡"}])
+        self.respond("ACEITE")
+        self.writer.assert_called_once()
+        self.director.assert_called_once()
+        self.assertEqual(tg._state()["status"], "approved")
+
+    def test_malformed_literal_is_not_sent(self):
+        self.rows[0]["speech_guide"] = "Literal Mary: "
+        with self.assertRaises(tg._ProcessingFailure):
+            self.start()
+        self.send.assert_not_called()
+        self.assertEqual(tg._state()["history"], [])
+
+    def test_literal_failure_keeps_opening_pending(self):
+        self.rows[0]["speech_guide"] = "Literal Mary: Oi!"
+        self.send.side_effect = RuntimeError("delivery uncertain")
+        with self.assertRaises(RuntimeError):
+            self.start()
+        self.assertEqual(self.start(), "start_error")
+        self.send.assert_called_once()
+        self.assertEqual(tg._state()["history"], [])

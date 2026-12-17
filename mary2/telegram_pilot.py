@@ -24,7 +24,7 @@ from direct_script import (
     load_direct_script_rows, build_direct_writer_prompt, build_direct_correction_messages,
     hurt_loop_max_interactions, resolve_hurt_loop_row,
     ensure_direct_state, register_direct_user_reply, current_direct_row,
-    mark_direct_line_emitted,
+    mark_direct_line_emitted, is_blocked_direct_row,
 )
 from direct_semantic_director import validate_direct_semantic_turn
 from generation_guard import validate_and_repair
@@ -37,7 +37,7 @@ from emotional_contract import assessment_messages, normalize_assessment, confli
 from user_understanding_audit import analyze_user_understanding
 from conversation_state import normalize_conversation_state
 from openrouter_client import OpenRouterError, chat
-from output_filter import parse_mary_components, sanitize_mary_output
+from output_filter import direct_output_issue, looks_like_action_narration, parse_mary_components, sanitize_mary_output
 
 _TIMEOUT = 15
 _SCRIPT = "Celular1"
@@ -415,6 +415,23 @@ def _send_scene_image(state: dict, row: dict, chat_id: int, *, hurt: bool = Fals
         _audit_event(state, "scene_image_error", order=order, error_type=type(exc).__name__)
 
 
+def _literal_opening(row, rows, history, user_text, incoming):
+    """Only an explicitly authored first outgoing message may bypass generation."""
+    guide = str(row.get("speech_guide") or "").strip()
+    match = re.fullmatch(r"Literal\s+Mary\s*:\s*(.*)", guide, re.I | re.S)
+    if not match:
+        return None
+    if (incoming or history or user_text or not rows or not is_blocked_direct_row(row)
+            or row.get("order") != rows[0].get("order")):
+        raise _ProcessingFailure("invalid_speech", "Literal Mary exige abertura bloqueada de saída.")
+    text = match.group(1).strip()
+    if (not text or len(text.encode("utf-16-le")) > 8192
+            or re.search(r"(?im)^\s*(?:interpretar|literal)\s+[^:\n]+:|\[(?:fala|ação|pensamento)\]", text)
+            or direct_output_issue("[FALA] " + text) or looks_like_action_narration(text)):
+        raise _ProcessingFailure("invalid_speech", "Confira o texto literal da abertura do celular.")
+    return text
+
+
 @private_call()
 @interaction_budget()
 def _generate(
@@ -423,6 +440,10 @@ def _generate(
     incoming: bool = False, interlocutor: str = "",
     memory: dict | None = None,
 ) -> str:
+    opening = _literal_opening(row, rows, history, user_text, incoming)
+    if opening is not None:
+        # _send_line still confirms delivery before committing history and cursor.
+        return opening
     active_row = dict(row)
     interlocutor = str(interlocutor or "interlocutor").strip()
     # Na primeira linha recebida, o usuário JÁ falou pelo Telegram.
