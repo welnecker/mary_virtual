@@ -65,8 +65,8 @@ def validate_and_repair(original, *, validate, correct, audit, thought_disabled=
             targets, issue = {"speech"}, "Produza fala verbal limpa."
         elif issue and not invalid_patch:
             targets = set(_LABELS) - ({"thought"} if thought_disabled else set())
-        elif not issue and not (speech or parts["action"]):
-            targets, issue = {"action", "speech"}, "Falta ação ou fala válida."
+        elif not issue and not (speech or parts["action"] or parts["thought"]):
+            targets, issue = set(_LABELS) - ({"thought"} if thought_disabled else set()), "Falta conteúdo narrativo válido."
 
         if not issue and trim_speech is not None:
             trimmed = trim_speech(parts["speech"])
