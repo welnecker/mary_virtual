@@ -1068,11 +1068,11 @@ def build_isolated_scene_messages(*, row, recent_messages=None, user_text="", us
         "Gere exclusivamente [AÇÃO] e [PENSAMENTO], nesta ordem, em português. "
         "A DESCRIÇÃO-GUIA é soberana para a cena física: execute todos os acontecimentos "
         "imediatos autorizados, inclusive de personagens secundários e sujeitos coletivos no modo automático. "
-        "Preserve o agente correto, não invente outras ações nem converta intenções anteriores em fatos. "
+        "Preserve o agente correto. Diferencie acontecimentos obrigatórios de orientações interpretativas: escolha gestos, expressões e detalhes locais coerentes para realizar a intenção, sem criar novos acontecimentos relevantes nem converter intenções anteriores em fatos. "
         "Em modo manual/bloqueado não execute ações nem decisões pelo personagem do usuário. "
         "Contexto e ambiente não criam novas missões; não repita ações passadas. Respeite os limites negativos; eles são restrições, não fatos consumados. "
-        "Use descrição breve, proporcional e concreta, sem microgestos ou ornamentação desnecessária. "
-        "Pensamento em primeira pessoa segue seu guia e apenas fatos já perceptíveis; sem antecipar diálogo. "
+        "Humanizer de cena: use linguagem concreta, ritmo e extensão proporcionais à intenção autoral; explore linguagem corporal e detalhes expressivos com função narrativa, sem ornamentação gratuita. "
+        "Humanizer de pensamento: voz interior íntima, natural e própria do personagem presente cuja perspectiva melhor serve à cena, respeitando perspectiva explicitamente indicada. Guia dirigido orienta conteúdo; instrução interpretativa orienta intenção; guia vazio permite pensamento espontâneo opcional. Use apenas fatos já perceptíveis; não invente antecedentes, duração passada ou confidências, nem antecipe diálogo. "
         "Não escreva falas, sons de diálogo, nem marque [FALA]. "
         "Quando a descrição-guia determinar acontecimentos físicos imediatos, [AÇÃO] é obrigatória; nunca a substitua pelo pensamento. Gere no máximo um bloco de cada canal, sem repetir texto. Se não houver acontecimento físico a executar, omita [AÇÃO]; se ambos os canais não se aplicarem, devolva [AÇÃO] vazio. "
         "Nunca escreva pensamento se sem_pensamento for verdadeiro. "
@@ -1282,7 +1282,7 @@ def build_direct_writer_prompt(
            if not automatic_line and user_character else "")
         + (
             "SEQUÊNCIA VERBAL AUTORAL: " + (" → ".join(required_speakers) or "(nenhuma fala delegada)") + "\n"
-            "Interprete cada chamada Interpretar Nome: como um movimento verbal independente do personagem, "
+            "Humanizer verbal: trate texto dirigido como referência autoral e instrução interpretativa como intenção a realizar, sem verbalizar instruções. Preserve frases explicitamente exigidas, humor, vocabulário próprio e ritmo natural. Interprete cada chamada Interpretar Nome: como um movimento verbal independente do personagem, "
             "seguindo a ordem autoral. Desenvolva cada participação naturalmente, considerando os acontecimentos "
             "e as falas que a precedem. Identifique cada movimento em [FALA] com Nome:, inclusive nomes repetidos.\n"
             if authored_speakers else ""
@@ -1332,15 +1332,15 @@ def build_direct_writer_prompt(
             "do usuário; em linha bloqueada, Mary toma a iniciativa.\n\n"
         )
         + ("CANAIS: emita somente [FALA], com Nome: em cada participação. Não gere ação, pensamento ou rubrica narrativa; propostas e intenções continuam verbais. Sons autorais permanecem na posição indicada. " if speech_only else "CANAIS: [FALA] contém diálogo; identifique cada personagem que fale com Nome:. "
-        "[AÇÃO] é registro breve, não narração integral da cena: execute somente gestos da DESCRIÇÃO-GUIA "
-        "e somente transições indispensáveis ou ações explicitamente realizadas na FALA-GUIA. "
+        "[AÇÃO] realiza a missão da DESCRIÇÃO-GUIA com detalhes expressivos locais coerentes, sem acrescentar acontecimentos relevantes, "
+        "além de transições indispensáveis ou ações explicitamente realizadas na FALA-GUIA. "
         "Pedido, convite, proposta, promessa, plano ou intenção verbal NÃO autorizam execução física nem preparação para ela. "
         "Não converta fatos de ambientação em descrição gratuita. Não duplique em [AÇÃO] acontecimentos já expressos na fala ou no som. "
         "Evite microgestos, adjetivos de clima, sensações, explicações e ações futuras. "
         "Intercale apenas ações indispensáveis no instante em que ocorrem; encerre na fronteira autoral. "
         + ("Nesta linha [PENSAMENTO] está DESATIVADO; emita somente os canais aplicáveis. "
            if thought_disabled else
-           "[PENSAMENTO] é opcional, em primeira pessoa, orientado pelo PENSAMENTO-GUIA; "
+           "[PENSAMENTO] é opcional, em primeira pessoa, orientado pelo PENSAMENTO-GUIA ou espontâneo quando vazio, na perspectiva de personagem presente e compatível com a autoria; "
            "pode conter emoções, dúvidas, memórias e conflitos sem produzir ação ou fala. ")
         + ("" if thought_disabled else
            "Quando apresentado no início da resposta, retrata o instante ANTES das falas e ações novas "
@@ -1438,7 +1438,7 @@ def build_direct_correction_messages(
         "Preserve as partes coerentes e a voz natural dos personagens. Os guias são soberanos; "
         "memórias e conversa publicada são contexto, não novas tarefas. FATOS_RELEVANTES, quando presente, "
         "é memória anterior à linha: preserve quem conhece cada fato e não trate intenções como ações realizadas. "
-        "Apoio semântico é secundário. Descrição-guia limita a missão física; propostas, planos e pedidos não autorizam execução ou preparação física. Evite duplicar fala em ação. "
+        "Apoio semântico é secundário. Descrição-guia limita a missão física, mas permite detalhes expressivos locais coerentes e execução criativa das intenções. Preserve a perspectiva e a voz interior do personagem; não invente antecedentes. Propostas, planos e pedidos não autorizam execução ou preparação física. Evite duplicar fala em ação. "
         "A candidata não é fato publicado. Não invente fatos, nem antecipe linhas ou conhecimento: "
         "a FALA-GUIA é sequência temporal; cada personagem só conhece uma informação após sua revelação. "
         "Respeite REVELAÇÃO, PROMPT NEGATIVO, limites físicos e emocionais. "
