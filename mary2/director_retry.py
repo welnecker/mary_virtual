@@ -8,6 +8,29 @@ def compact(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+def ordered_speech_fragments(quote, source):
+    """Only explicit omissions, in one spoken turn. Never used for actions."""
+    if not isinstance(quote, str) or not isinstance(source, str):
+        return False
+    chunks = re.split(r"\[\s*(?:…|\.{3})\s*\]|…|\.{3}", quote)
+    if len(chunks) < 2:
+        return False
+    cursor = 0
+    for chunk in chunks:
+        chunk = chunk.strip()
+        if not re.search(r"\w", chunk):
+            return False
+        # Do not match a partial word or reuse an earlier occurrence.
+        pattern = (r"(?<!\w)" if re.match(r"\w", chunk) else "") + re.escape(chunk)
+        if re.search(r"\w$", chunk):
+            pattern += r"(?!\w)"
+        match = re.compile(pattern).search(source, cursor)
+        if not match:
+            return False
+        cursor = match.end()
+    return True
+
+
 @dataclass
 class Review:
     stage: str
@@ -28,7 +51,10 @@ class Review:
             if not isinstance(item, dict) or item.get("id") != key or type(item.get("cumprida")) is not bool:
                 raise ValueError("Parecer inválido para " + key)
             quote = item.get("evidencia")
-            if item["cumprida"] and (not isinstance(quote, str) or not quote.strip() or quote not in source):
+            literal = isinstance(quote, str) and quote.strip() and quote in source
+            if item["cumprida"] and not literal and not (
+                name == "objetivos_guia" and ordered_speech_fragments(quote, source)
+            ):
                 raise ValueError("Evidência inválida para " + key)
             result[name] = list(result[name])
             result[name][index] = item
@@ -43,7 +69,7 @@ def evidence_review(issue, report, actions, expected, actual, action):
     for error in errors:
         match = re.fullmatch(
             r"(?:Identificação ou evidência inválida|Parecer ausente ou inválido|Parecer inválido|Evidência inválida) para "
-            r"((acao|fala)_([1-9]\d*))(?:: copie literalmente a fala pareada, sem paráfrase\.)?", error)
+            r"((acao|fala)_([1-9]\d*))(?:: copie literalmente a fala pareada, sem paráfrase\.?)?", error)
         if not match:
             return None
         key, kind, number = match.groups()
@@ -60,7 +86,7 @@ def evidence_review(issue, report, actions, expected, actual, action):
                           anterior=items[index], fonte=source))
     prompt = (
         "Corrija apenas os pareceres indicados. Julgue cada requisito pela fonte correspondente. "
-        "Ação exige execução pelo agente correto. Fala exige a intenção. Copie trecho literal da fonte "
+        "Ação exige execução pelo agente correto e citação contínua. Fala exige a intenção. Copie um trecho curto literal da fonte "
         "ou marque cumprida=false e explique em motivo. JSON na ordem "
         '{"itens":[{"id":"...","cumprida":true,"evidencia":"...","motivo":""}]}\n' + compact(tasks))
     return Review("DIRECTOR_EVIDENCE", min(2600, 100 + 150 * len(tasks)), prompt, report, repairs)

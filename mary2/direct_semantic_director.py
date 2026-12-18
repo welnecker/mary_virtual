@@ -6,7 +6,7 @@ import re
 import time
 
 from openrouter_client import chat
-from director_retry import channel_review, evidence_review
+from director_retry import channel_review, evidence_review, ordered_speech_fragments
 from direct_script import (
     authored_dialogue_speakers, required_dialogue_speakers, authored_dialogue_moves,
     normalize_dialogue_name, is_automatic_direct_row,
@@ -465,6 +465,9 @@ def _check_positional_moves(expected: list[dict], actual: list[dict], reports) -
         literal = bool(evidence and _normalize_evidence_text(evidence) in _normalize_evidence_text(spoken["text"]))
         normalized_evidence = _normalize_positional_evidence(evidence)
         valid = bool(normalized_evidence and normalized_evidence in _normalize_positional_evidence(spoken["text"]))
+        if not valid and ordered_speech_fragments(report.get("evidencia"), spoken["text"]):
+            # Keep the complete original turn as evidence in the normalized report.
+            valid = True
         fulfilled = report["cumprida"] and valid
         reason = _clean(report.get("motivo"))
         if report["cumprida"] and not valid:
@@ -696,6 +699,7 @@ def validate_direct_semantic_turn(
            + "\nA sequência nominal já foi conferida pelo Python. Pareie fala_N com a N-ésima "
              "participação da RESPOSTA ATUAL DE MARY abaixo, incluindo continuações; "
              "Julgue a intenção e cite um trecho literal curto da participação correspondente. "
+             "Se precisar de vários trechos, copie-os literalmente na ordem da mesma fala, separados por [...]. "
              "Quando o guia orientar uma interpretação livre, confira os fatos e requisitos explícitos "
              "em todos os parágrafos dessa fala. Aceite formulações próprias compatíveis com as memórias. "
              "Não exija que as instruções ao intérprete sejam ditas pelo personagem."
@@ -792,7 +796,9 @@ def validate_direct_semantic_turn(
            "com id fala_N, cumprida (booleano), motivo e evidencia literal extraída apenas da fala pareada. "
            "Não reutilize outra posição nem pensamento como evidência. Use o formato JSON abaixo. "
            if positional else "")
-        + "EVIDÊNCIAS: em cena_atual.evidencia e objetivos_guia.evidencia use citações literais contínuas da saída ou conversa, nunca resumos/paráfrases. Para várias falas, copie os nomes, palavras e quebras de linha originais; não insira barras ( / ), reticências editoriais ou outros separadores entre falas. Se faltar citação literal mas a ação parecer realizada, descreva a dúvida em cena_atual.faltou sem fabricar prova. Não mude o fato ocorrido só para ajustar a evidência. Preserve os campos do JSON. "
+        + ("EVIDÊNCIAS: cena_atual exige citação contínua. Para fala_N prefira uma citação curta da própria participação. "
+           if positional else "EVIDÊNCIAS: em cena_atual.evidencia e objetivos_guia.evidencia use citações literais contínuas da saída ou conversa, nunca resumos/paráfrases. ")
+        + "Para várias falas, copie os nomes, palavras e quebras de linha originais; não insira barras ( / ), reticências editoriais ou outros separadores entre falas. Se faltar citação literal mas a ação parecer realizada, descreva a dúvida em cena_atual.faltou sem fabricar prova. Não mude o fato ocorrido só para ajustar a evidência. Preserve os campos do JSON. "
         + "Retorne somente JSON com: "
         "{\"obrigacao_usuario\":{\"existe\":true,\"requisito\":\"\",\"atendida\":true,\"evidencia\":\"\"},"
         "\"coerencia_conversacional\":{\"ok\":true,\"problema\":\"\",\"trecho_mary\":\"\",\"correcao\":\"\"},"
@@ -898,7 +904,9 @@ def validate_direct_semantic_turn(
             parsed = review.merge(parsed)
     except Exception as exc:
         parse_error = str(exc)
-        parsed = {}
+        # An evidence-only repair carries a complete report for this candidate.
+        # A channel rewrite, in contrast, may refer to a different candidate.
+        parsed = dict(review.preserved) if review and review.repairs else {}
 
     if not review:
         parsed.update(reusable)
@@ -1177,7 +1185,11 @@ def validate_direct_semantic_turn(
     )
 
     technical = list(positional_technical) + temporal_technical
-    if not parse_error:
+    if parse_error:
+        technical = [parse_error]
+        if review and review.repairs:
+            technical = ["Falha no reparo de " + ", ".join(review.repairs) + ": " + parse_error]
+    else:
         for field, flag in (
             ("cena_atual", "cumprida"), ("coerencia_conversacional", "ok"),
             ("naturalidade", "ok"), ("contradicao_dura", "existe"),
