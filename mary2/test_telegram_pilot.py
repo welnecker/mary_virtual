@@ -78,8 +78,9 @@ class TelegramNarrativeContractTest(unittest.TestCase):
                     "Janio é amigo de Rodrigo.", "",
                     "Contexto específico", "",
                 ])
-                self.assertEqual(rows[3]["permanent_memory"], "Amigas")
-                self.assertEqual(rows[3]["physical_memory"], "Adultas")
+                shared = worksheet_name != "MINHA_SUGESTAO"
+                self.assertEqual(rows[3]["permanent_memory"], "Amigas" if shared else "")
+                self.assertEqual(rows[3]["physical_memory"], "Adultas" if shared else "")
                 self.assertEqual(rows[3]["instant_memory"], "")
                 prompt = tg.build_direct_writer_prompt(
                     row=rows[3], all_rows=rows, recent_messages=[],
@@ -103,8 +104,8 @@ class TelegramNarrativeContractTest(unittest.TestCase):
                             ) if candidate in line_prompt],
                             [context] if context else [],
                         )
-                        self.assertIn("Amigas", line_prompt)
-                        self.assertIn("Adultas", line_prompt)
+                        self.assertEqual("Amigas" in line_prompt, shared or index == 0)
+                        self.assertEqual("Adultas" in line_prompt, shared or index == 0)
                         self.assertNotIn("Contexto alheio", line_prompt)
                 history_prompt = tg.build_direct_writer_prompt(
                     row=rows[3], all_rows=rows,

@@ -3198,15 +3198,14 @@ if user_text:
             if loop_active and isinstance(loop_snapshot, dict):
                 for context_key, saved_key in (
                     ("instant_memory", "origin_instant_memory"),
+                    ("permanent_memory", "origin_permanent_memory"),
+                    ("physical_memory", "origin_physical_memory"),
                     ("revelation_policy", "origin_revelation_policy"),
                     ("initial_description", "origin_initial_description"),
                 ):
                     understanding_row[context_key] = str(
                         loop_snapshot.get(saved_key, "") or ""
                     )
-                if direct_rows:
-                    understanding_row["permanent_memory"] = direct_rows[0].get("permanent_memory", "")
-                    understanding_row["physical_memory"] = direct_rows[0].get("physical_memory", "")
             previous_mary_text = next(
                 (
                     str(message.get("content", "") or "").strip()
@@ -3413,6 +3412,8 @@ if user_text:
                              "wounded_style": wounded_style,
                              "negative_rule": negative_rule,
                              "origin_instant_memory": str(authored_trigger_row.get("instant_memory", "") or ""),
+                             "origin_physical_memory": str(authored_trigger_row.get("physical_memory", "") or ""),
+                             "origin_permanent_memory": str(authored_trigger_row.get("permanent_memory", "") or ""),
                              "origin_revelation_policy": str(authored_trigger_row.get("revelation_policy", "") or ""),
                              "origin_initial_description": str(authored_trigger_row.get("initial_description", "") or ""),
                              **conflict_snapshot(authored_trigger_row, assessment)})
@@ -3456,8 +3457,8 @@ if user_text:
                         "instant_memory": loop.get("origin_instant_memory", ""),
                         "revelation_policy": loop.get("origin_revelation_policy", ""),
                         "initial_description": loop.get("origin_initial_description", ""),
-                        "permanent_memory": direct_rows[0].get("permanent_memory", "") if direct_rows else "",
-                        "physical_memory": direct_rows[0].get("physical_memory", "") if direct_rows else "",
+                        "permanent_memory": loop.get("origin_permanent_memory", ""),
+                        "physical_memory": loop.get("origin_physical_memory", ""),
                         "negative_prompt": negative_rule,
                         "hurt_style": wounded_style,
                         "conflict_reason": loop.get("conflict_reason", ""),

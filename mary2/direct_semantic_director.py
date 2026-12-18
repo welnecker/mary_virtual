@@ -650,10 +650,12 @@ def validate_direct_semantic_turn(
     conversation = "\n".join(history) or "(sem histórico da linha)"
 
     authoritative = (
-        "MEMÓRIA PERMANENTE-GLOBAL\n"
-        + (_clean(row.get("permanent_memory")) or "(não informada)")
-        + "\n\nMEMÓRIA FÍSICA-GLOBAL\n"
-        + (_clean(row.get("physical_memory")) or "(não informada)")
+        "\n\n".join(
+            label + "\n" + (_clean(row.get(key)) or "(não informada)")
+            for key, label in (("permanent_memory", "MEMÓRIA PERMANENTE-GLOBAL"),
+                               ("physical_memory", "MEMÓRIA FÍSICA-GLOBAL"))
+            if not row.get("_line_memory") or _clean(row.get(key))
+        )
         + "\n\nMEMÓRIA INSTANTÂNEA-LOCAL\n"
         + (_clean(row.get("instant_memory")) or "(não informada)")
         + ("\n\nMEMÓRIA CONTEXTUAL DA LINHA ATUAL\n"

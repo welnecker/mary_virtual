@@ -542,7 +542,8 @@ def load_direct_script_rows(
     rows: list[dict] = []
     emotional_loop_row: dict = {}
     # Only the main sheet opts into the new button-driven engine.
-    authorial_choices = (_clean(worksheet_name).casefold() == "minha_sugestao" and "conflito" in headers)
+    main_sheet = (_clean(worksheet_name) or "MINHA_SUGESTAO").casefold() == "minha_sugestao"
+    authorial_choices = main_sheet and "conflito" in headers
     conflict_owner = False
     for source_row in values[header_index + 1 :]:
         if not any(_clean(cell) for cell in source_row):
@@ -606,16 +607,13 @@ def load_direct_script_rows(
             if conflict_button_labels(item) and (idx + 1 >= len(rows) or not is_conflict_row(rows[idx + 1])):
                 raise ValueError(f"Linha {item['order']}: CONFLITO sem bloco consecutivo na segunda coluna.")
 
-    # Memórias marcadas como GLOBAL são autoradas uma única vez na planilha,
-    # mas precisam acompanhar todas as linhas entregues ao Redator.
-    permanent_memory_global = next(
-        (_clean(item.get("permanent_memory")) for item in rows if _clean(item.get("permanent_memory"))),
-        "",
-    )
-    physical_memory_global = next(
-        (_clean(item.get("physical_memory")) for item in rows if _clean(item.get("physical_memory"))),
-        "",
-    )
+    # MINHA_SUGESTAO owns its memory per row, even before the CONFLITO column.
+    # Other sheets (including both Telegram flows) keep first-nonempty defaults.
+    memory_keys = ("permanent_memory", "physical_memory")
+    shared_memory = {} if main_sheet else {
+        key: next((_clean(r.get(key)) for r in rows if _clean(r.get(key))), "")
+        for key in memory_keys
+    }
     # DESCRIÇÃO INICIAL-CENA é exclusivamente local, sem herança.
     # Apenas a PRIMEIRA linha pode oferecer um padrão geral do capítulo.
     # A primeira orientação encontrada em uma linha posterior é local e não
@@ -626,8 +624,12 @@ def load_direct_script_rows(
         # Each active row owns its authored memory, including conflict alternatives.
         # Empty cells still use the conventional history.
         item.pop("_facts_history_safe", None)
-        item["permanent_memory"] = permanent_memory_global
-        item["physical_memory"] = physical_memory_global
+        if main_sheet:
+            item["_line_memory"] = True
+            for key in memory_keys:
+                item[key] = _clean(item.get(key))
+        else:
+            item.update(shared_memory)
         item["initial_description"] = _clean(item.get("initial_description"))
         # A orientação específica da linha prevalece; a primeira instrução
         # disponível no capítulo é apenas fallback para linhas não preenchidas.
@@ -636,6 +638,8 @@ def load_direct_script_rows(
         item["hurt_style"] = _clean(item.get("hurt_style")) or hurt_style_global
         item["negative_prompt"] = _clean(item.get("negative_prompt")) or negative_prompt_global
         if emotional_loop_row:
+            if main_sheet:
+                emotional_loop_row["_line_memory"] = True
             item["_emotional_loop_row"] = dict(emotional_loop_row)
 
     return rows
@@ -1054,6 +1058,10 @@ def build_isolated_scene_messages(*, row, recent_messages=None, user_text="", us
         "personagem_usuario": _clean(character_name),
         "modo_automatico": automatic,
     }
+    if row.get("_line_memory"):
+        for key in ("memoria_global", "memoria_fisica"):
+            if not context[key]:
+                del context[key]
     # Revelation policies may themselves spell out a future secret. They remain
     # with the verbal writer and director, not the isolated scene generator.
     contract = (
@@ -1169,12 +1177,19 @@ def build_direct_writer_prompt(
         "Converse como uma mulher real vivendo esta cena. Sua prioridade é compreender e continuar "
         "a CONVERSA REAL, não recitar o roteiro nem obedecer mecanicamente a palavras isoladas.\n\n"
 
-        "==================================================\n"
-        "CÂNONE GLOBAL — FATOS DUROS\n"
-        "==================================================\n"
-        + (_clean(row.get("permanent_memory")) or "(não informado)")
-        + "\n\nMEMÓRIA FÍSICA DE MARY\n"
-        + (_clean(row.get("physical_memory")) or "(não informada)")
+        + ("\n\n".join(
+            label + "\n" + _clean(row.get(key))
+            for key, label in (("permanent_memory", "MEMÓRIA PERMANENTE DA LINHA"),
+                               ("physical_memory", "MEMÓRIA FÍSICA DOS PERSONAGENS DA LINHA"))
+            if _clean(row.get(key))
+        ) if row.get("_line_memory") else (
+            "==================================================\n"
+            "CÂNONE GLOBAL — FATOS DUROS\n"
+            "==================================================\n"
+            + (_clean(row.get("permanent_memory")) or "(não informado)")
+            + "\n\nMEMÓRIA FÍSICA DE MARY\n"
+            + (_clean(row.get("physical_memory")) or "(não informada)")
+        ))
         + ("\n\nMEMÓRIA CONTEXTUAL DA LINHA ATUAL\n"
            + _clean(row.get("initial_description"))
            + "\nUse estes fatos e conhecimentos seletivamente, sem obrigação de verbalizá-los ou transformá-los em ações. Preserve os fatos estabelecidos; não invente circunstâncias relevantes do passado."
