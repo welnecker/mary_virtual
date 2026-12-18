@@ -109,6 +109,13 @@ def _clean(value: Any) -> str:
     return str(value or "").strip()
 
 
+def authorial_row_executable(row: dict) -> bool:
+    """A narrative guide or an explicit choice makes an authorial row executable."""
+    return any(_clean(row.get(key)) for key in (
+        "action_guide", "thought_guide", "speech_guide", "conflict_choice",
+    ))
+
+
 def conflict_button_labels(row: dict | None) -> tuple[str, str] | None:
     """One sheet cell: conflito[: positive | negative]. No model call."""
     value = _clean((row or {}).get("conflict_choice"))
@@ -428,11 +435,12 @@ def load_direct_script_catalog(
                 "executable_row_count": 0,
             }
         catalog_by_id[key]["row_count"] += 1
-        if (
-            fala_guia_index >= 0
-            and fala_guia_index < len(source_row)
-            and _clean(source_row[fala_guia_index])
-        ):
+        record = {DIRECT_HEADERS[header]: _clean(source_row[i])
+                  for i, header in enumerate(normalized)
+                  if header in DIRECT_HEADERS and i < len(source_row)}
+        if (authorial_row_executable(record)
+            if (_clean(worksheet_name).casefold() == "minha_sugestao" and "conflito" in normalized)
+            else bool(_clean(record.get("speech_guide")))):
             catalog_by_id[key]["executable_row_count"] += 1
 
     catalog = list(catalog_by_id.values())
@@ -583,7 +591,8 @@ def load_direct_script_rows(
             record["order"] = int(float(_clean(record.get("order"))))
         except Exception:
             continue
-        if not _clean(record.get("speech_guide")):
+        if not (authorial_row_executable(record) if authorial_choices
+                else bool(_clean(record.get("speech_guide")))):
             continue
 
         record["line_id"] = f"linha_{record['order']:02d}"
@@ -1315,6 +1324,9 @@ def build_direct_writer_prompt(
             "Se a ação for condicional e não acontecer, não force sua execução só para produzir o som.\n"
             if inline_sounds else ""
         )
+        + ("FALA-GUIA ausente: não invente diálogo; emita apenas os canais narrativos autorizados. "
+           "Se houver somente escolha, apresente uma transição neutra e breve, sem escolher pelo jogador.\n"
+           if row.get("_authorial_choices") and not speech_guide else "")
         + ("Descrição-guia: " + action_guide + "\n" if action_guide else "")
         + ("Pensamento-guia: SEM PENSAMENTO — não gere [PENSAMENTO] nesta linha.\n"
            if thought_disabled else ("Pensamento-guia: " + thought_guide + "\n" if thought_guide else ""))
