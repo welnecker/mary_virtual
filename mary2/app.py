@@ -3903,6 +3903,8 @@ if user_text:
                     raise OpenRouterError("Redator descritivo: " + issue)
 
                 def _generate_isolated_speech(parts, feedback=""):
+                    if direct_row.get("_authorial_choices") and not str(direct_row.get("speech_guide") or "").strip():
+                        return ""
                     messages = deepcopy(llm_messages)
                     messages.append({"role": "system", "content":
                         "CENA E PENSAMENTO JÁ PRODUZIDOS E IMUTÁVEIS (pensamento é privado):\n" +
