@@ -33,7 +33,7 @@ class StudioGenerationTests(unittest.TestCase):
                     json.dumps({"action_guide": "Mary sorri.", "thought_guide": "Expressar alegria.",
                                 "speech_guide": "Interpretar Mary: cumprimenta Silvia."}),
                     "[AÇÃO]\nMary sorri.\n[PENSAMENTO]\nQue bom ver minha amiga.",
-                    "[FALA]\nMary: Oi, amiga!",
+                    "[AÇÃO]\nTexto indevido.\n[PENSAMENTO]\nPensamento indevido.\n**[FALA]**\n**Mary:** Oi, amiga!",
                     "[PENSAMENTO]\nEstava com saudade.",
                     json.dumps({"status": "APROVADO", "motivo": "Coerente."}),
                     json.dumps({"instant_memory": "Mary e Silvia presentes.", "relevant_facts": "Mary cumprimentou Silvia."})
@@ -53,6 +53,19 @@ class StudioGenerationTests(unittest.TestCase):
                 p["parts"].update(g.scene(p))
                 p["parts"]["speech"] = g.speech(p)
                 self.assertNotIn("cumprimenta Silvia", requests[2]["messages"][1]["content"])
+                self.assertEqual(p["parts"]["speech"], "Mary: Oi, amiga!")
+                self.assertEqual(p["parts"]["action"], "Mary sorri.")
+                self.assertEqual(p["parts"]["thought"], "Que bom ver minha amiga.")
+                self.assertNotIn("Repita [FALA] ou [AÇÃO]", requests[3]["messages"][0]["content"])
+                self.assertEqual(mod.extract_verbal("**Mary**: Oi, amiga!", p["plan"]["speech_guide"]),
+                                 "Mary: Oi, amiga!")
+                with self.assertRaisesRegex(ValueError, "Nenhuma fala"):
+                    mod.extract_verbal("[AÇÃO] Mary sorri.", p["plan"]["speech_guide"])
+                with self.assertRaisesRegex(ValueError, "sequência"):
+                    mod.extract_verbal("[FALA] Silvia: Oi!", p["plan"]["speech_guide"])
+                retry = iter(["[AÇÃO] Mary sorri.", "Mary: Oi, amiga!"])
+                retry_g = mod.Generator("fake", "fake", request=lambda **kw: next(retry), director=evaluate)
+                self.assertEqual(retry_g.speech(p), "Mary: Oi, amiga!")
                 original = p["parts"].copy()
                 set_parts(p, {**p["parts"], **g.scene(p, ("thought",), "Mais conciso")})
                 self.assertEqual(p["parts"]["action"], original["action"])
