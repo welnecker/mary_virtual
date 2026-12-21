@@ -4,10 +4,11 @@ from __future__ import annotations
 import json
 import re
 
-from direct_script import build_isolated_scene_messages, build_direct_writer_prompt
+from direct_script import (build_isolated_scene_messages, build_direct_writer_prompt,
+                           authored_dialogue_speakers, normalize_dialogue_name)
 from direct_semantic_director import validate_direct_semantic_turn
 from openrouter_client import chat
-from output_filter import parse_isolated_scene, isolated_scene_issue, parse_mary_components, render_mary_segments
+from output_filter import parse_isolated_scene, isolated_scene_issue, direct_output_issue, render_mary_segments
 from studio_core import CHANNELS, input_digest, candidate_digest, check_plan, named_guide, effective_context, required_channels, validate_parts
 
 HUMANIZER = """
@@ -36,6 +37,41 @@ def _json(raw, keys):
     if not isinstance(value, dict) or any(not isinstance(value.get(k), str) for k in keys):
         raise ValueError("O modelo não devolveu o objeto textual esperado.")
     return {k: value[k].strip() for k in keys}
+
+
+_SPEECH_MARKER = re.compile(r"(?:\*\*)?\[(FALA|AÇÃO|ACAO|PENSAMENTO|INTENÇÃO|INTENCAO)\](?:\*\*)?[ \t]*:?", re.I)
+
+
+def extract_verbal(raw, speech_guide):
+    """Keep only explicit verbal blocks; without markers, accept nominal dialogue only."""
+    text = str(raw or "").strip()
+    text = re.sub(r"^\s*```(?:text|markdown)?\s*|\s*```\s*$", "", text, flags=re.I)
+    markers = list(_SPEECH_MARKER.finditer(text))
+    if markers:
+        chunks = [text[m.end():markers[i+1].start() if i+1 < len(markers) else len(text)]
+                  for i, m in enumerate(markers) if m.group(1).casefold() == "fala"]
+        text = "\n".join(chunks).strip()
+    if not text:
+        raise ValueError("Nenhuma fala recuperável no retorno do Redator.")
+    lines = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        # Common harmless model formatting, only at the speaker label.
+        line = re.sub(r"^[-–—]\s+", "", line)
+        line = re.sub(r"^\*\*([^:*\n]+):\*\*\s*", r"\1: ", line)
+        line = re.sub(r"^\*\*([^:*\n]+)\*\*:\s*", r"\1: ", line)
+        lines.append(line)
+    speech = "\n".join(lines)
+    if direct_output_issue(speech):
+        raise ValueError("Retorno verbal contém instruções internas.")
+    encoded = named_guide(speech)
+    expected = [normalize_dialogue_name(n) for n in authored_dialogue_speakers(speech_guide)]
+    actual = [normalize_dialogue_name(n) for n in authored_dialogue_speakers(encoded)]
+    if not expected or actual != expected:
+        raise ValueError("As participações verbais não correspondem à sequência autoral.")
+    return speech
 
 
 class Generator:
@@ -144,18 +180,32 @@ class Generator:
             raise ValueError("Plano obrigatório de falas ausente. Gere novamente a interação.")
         prompt = build_direct_writer_prompt(row=row, user_text="", speech_only=True)
         scene = render_mary_segments((k, p["parts"][k]) for k in ("action", "thought"))
-        msgs = [{"role": "system", "content": HUMANIZER + "\n" + prompt},
+        # The shared runtime prompt has a legacy instruction to alternate channels.
+        # Remove it for the editorial verbal-only pass; the other channels are frozen.
+        prompt = prompt.replace(
+            "Não misture os canais. Repita [FALA] ou [AÇÃO] sempre que alternar entre eles; "
+            "não escreva fala de personagem dentro de [AÇÃO].",
+            "Emita somente [FALA]. Não alterne canais."
+        ).replace("Dentro de uma mesma participação, use quantos parágrafos forem naturais, sem repetir o nome.",
+                  "Escreva cada participação em uma única linha, com o nome do personagem.")
+        msgs = [{"role": "system", "content": prompt +
+                 "\nQUALIDADE VERBAL: português brasileiro vivo e espontâneo, sem discurso explicativo, "
+                 "frases feitas ou perguntas em série. Respeite o estilo e a identidade dos personagens. "
+                 "O único canal autorizado nesta etapa é [FALA]."},
                 {"role": "user", "content": "Cena e pensamento imutáveis (pensamento privado):\n" + scene +
                  "\nGere somente [FALA]. Cada participação em linha separada, Nome: texto. " +
                  "Não narre ações, não mude o plano verbal. Orientação editorial: " + feedback}]
-        raw = self.call(msgs)
-        if not re.match(r"^\s*\[FALA\]", raw, re.I) or re.search(r"\[(?:AÇÃO|ACAO|PENSAMENTO)\]", raw, re.I):
-            raise ValueError("Redator verbal retornou canais indevidos.")
-        speech = parse_mary_components(raw)["speech"]
-        if not speech:
-            raise ValueError("Fala solicitada mas ausente.")
-        named_guide(speech)
-        return speech
+        for attempt in range(2):
+            raw = self.call(msgs, temperature=self.temperature if not attempt else 0.3)
+            try:
+                return extract_verbal(raw, row["speech_guide"])
+            except ValueError as exc:
+                if attempt:
+                    raise ValueError("Não foi possível recuperar as falas após duas tentativas. " +
+                                     str(exc)) from exc
+                msgs.append({"role": "user", "content": "Corrija somente a saída verbal. " + str(exc) +
+                             " Retorne [FALA], com uma linha por movimento nominal e na ordem prevista. "
+                             "Não inclua descrição, pensamento ou explicações."})
 
     def review(self, p):
         row = self.row(p)
