@@ -64,6 +64,20 @@ class StudioCoreTests(unittest.TestCase):
         self.assertEqual(q["parts"], self.p["parts"])
         self.assertFalse(review_ok(q))
 
+    def test_incomplete_output_cannot_be_approved_or_exported(self):
+        self.p["parts"]["thought"] = ""
+        self.p["parts"]["speech"] = ""
+        self.p["review"] = {"ok": True, "digest": candidate_digest(self.p)}
+        self.assertFalse(review_ok(self.p))
+        with self.assertRaisesRegex(ValueError, "pensamento"):
+            sheet_row(self.p)
+
+    def test_author_can_explicitly_disable_channels(self):
+        self.p["required_channels"].update(thought=False, speech=False)
+        self.p["parts"].update(thought="", speech="")
+        row = sheet_row(self.p)
+        self.assertEqual(row[3:5], ["Sem pensamento", ""])
+
     def test_formulas_are_not_executed(self):
         self.assertEqual(tsv([["=1+1"]]), "'=1+1\n")
         with self.assertRaises(ValueError):
