@@ -16,7 +16,7 @@ from token_usage import begin_turn, budget_status
 from studio_core import (
     CHANNELS, CONTEXT_FIELDS, CONTROLS, HEADERS, VARIANT_HEADERS, advance,
     approve_variant, check_plan, dump_project, new_project, restore_project,
-    review_ok, set_parts, sheet_row, tsv, variant_rows,
+    review_ok, set_parts, sheet_row, tsv, variant_rows, validate_parts, required_channels,
 )
 from studio_generation import Generator
 
@@ -65,6 +65,7 @@ if "project" not in st.session_state:
     st.session_state.usage_events = []
     st.session_state.run_id = uuid4().hex
 p = st.session_state.project
+p.setdefault("required_channels", dict.fromkeys(CHANNELS, True))
 rev = st.session_state.widget_revision
 
 
@@ -150,6 +151,12 @@ with st.expander("Controles autorais e campos complementares"):
 p["brief"] = field("Descreva o que acontece", p["brief"], "brief", height=170,
                    placeholder="Personagens, local, vestimenta, emoções, objetivo, ação e diálogos pretendidos.")
 
+st.caption("Por padrão, cada interação contém descrição, pensamento e falas. Desmarque apenas quando quiser omitir um segmento.")
+channel_cols = st.columns(3)
+for col, key, label in zip(channel_cols, CHANNELS, ("Descrição", "Pensamento", "Falas")):
+    p["required_channels"][key] = col.checkbox(label, value=required_channels(p)[key],
+                                                key=f"{rev}_required_{key}")
+
 def generate():
     from copy import deepcopy
     draft = deepcopy(p)
@@ -157,15 +164,14 @@ def generate():
     scene = g.scene(draft)
     draft["parts"].update(scene)
     draft["parts"]["speech"] = g.speech(draft)
-    if not any(draft["parts"].values()):
-        raise ValueError("O modelo não produziu conteúdo.")
+    validate_parts(draft)
     set_parts(p, draft["parts"])
     p["plan"] = draft["plan"]
     p["review"] = p["next_context"] = None
 
 
 if st.button("Gerar interação completa", type="primary", use_container_width=True,
-             disabled=not p["brief"].strip() or not p["script"].strip()):
+             disabled=not p["brief"].strip() or not p["script"].strip() or not any(required_channels(p).values())):
     if run(generate):
         refresh()
 
@@ -186,7 +192,7 @@ if p["plan"]:
         edits[key] = field(labels[key], p["parts"][key], "part_" + key, height=140 if key != "speech" else 220)
         a, b = st.columns([4, 1])
         feedback[key] = a.text_input("Orientação para refazer (opcional)", key=f"{rev}_feedback_{key}")
-        redo[key] = b.button("Refazer", key=f"regen_{key}", disabled=not valid_input)
+        redo[key] = b.button("Refazer", key=f"regen_{key}", disabled=not valid_input or not required_channels(p)[key])
     set_parts(p, edits)
     for key in CHANNELS:
         if redo[key]:
