@@ -163,17 +163,37 @@ def generate():
     draft["plan"] = g.plan(draft)
     scene = g.scene(draft)
     draft["parts"].update(scene)
+    draft["parts"]["speech"] = ""
+    # Retain the last successful descriptive pass separately if verbal generation fails.
+    # The active draft is not overwritten until the author recovers it or generation succeeds.
+    p["pending_scene"] = {"plan": deepcopy(draft["plan"]), "parts": deepcopy(draft["parts"])}
     draft["parts"]["speech"] = g.speech(draft)
     validate_parts(draft)
     set_parts(p, draft["parts"])
     p["plan"] = draft["plan"]
     p["review"] = p["next_context"] = None
+    p.pop("pending_scene", None)
 
 
 if st.button("Gerar interação completa", type="primary", use_container_width=True,
              disabled=not p["brief"].strip() or not p["script"].strip() or not any(required_channels(p).values())):
     if run(generate):
         refresh()
+
+if p.get("pending_scene"):
+    pending = p["pending_scene"]
+    try:
+        check_plan({**p, "plan": pending["plan"]})
+        st.info("Uma descrição e um pensamento desta geração foram preservados separadamente. "
+                "Você pode recuperá-los e refazer somente as falas.")
+        if st.button("Recuperar cena e pensamento pendentes"):
+            set_parts(p, pending["parts"])
+            p["plan"] = pending["plan"]
+            p["review"] = p["next_context"] = None
+            p.pop("pending_scene", None)
+            refresh()
+    except ValueError:
+        st.caption("A cena pendente pertence a outros subsídios ou a outra linha. Gere novamente.")
 
 if p["plan"]:
     with st.expander("Plano interno de geração (somente leitura)"):
