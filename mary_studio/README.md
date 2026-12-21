@@ -30,7 +30,7 @@ Secrets com usuários finais. Nenhuma chave é incluída no projeto exportado.
 
 1. Informe roteiro, ordem, rota e os subsídios. A intenção autoral fica em
    **Descreva o que acontece**.
-2. O modelo organiza um plano interno de guias; a interface mostra esse plano.
+2. Os três canais são obrigatórios por padrão, inclusive para instruções que só descrevem uma ação. Desmarque um canal apenas quando desejar omiti-lo. O modelo organiza um plano interno de guias; a interface mostra esse plano.
    O redator descritivo usa o prompt isolado existente; o verbal usa o prompt
    direto atual. Os três canais são guardados separadamente.
 3. Edite ou refaça um canal. Os demais ficam intactos. Alterações invalidam
