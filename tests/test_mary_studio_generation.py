@@ -29,6 +29,7 @@ class StudioGenerationTests(unittest.TestCase):
                 sys.modules.pop("studio_generation", None)
                 mod = importlib.import_module("studio_generation")
                 replies = iter([
+                    json.dumps({"action_guide": "Mary sorri.", "thought_guide": "Sem pensamento", "speech_guide": ""}),
                     json.dumps({"action_guide": "Mary sorri.", "thought_guide": "Expressar alegria.",
                                 "speech_guide": "Interpretar Mary: cumprimenta Silvia."}),
                     "[AÇÃO]\nMary sorri.\n[PENSAMENTO]\nQue bom ver minha amiga.",
@@ -51,7 +52,7 @@ class StudioGenerationTests(unittest.TestCase):
                 p["plan"] = g.plan(p)
                 p["parts"].update(g.scene(p))
                 p["parts"]["speech"] = g.speech(p)
-                self.assertNotIn("cumprimenta Silvia", requests[1]["messages"][1]["content"])
+                self.assertNotIn("cumprimenta Silvia", requests[2]["messages"][1]["content"])
                 original = p["parts"].copy()
                 set_parts(p, {**p["parts"], **g.scene(p, ("thought",), "Mais conciso")})
                 self.assertEqual(p["parts"]["action"], original["action"])
@@ -60,7 +61,14 @@ class StudioGenerationTests(unittest.TestCase):
                 self.assertTrue(review_ok(p))
                 self.assertIn("Mary sorri e cumprimenta Silvia.", requests[-1]["messages"][1]["content"])
                 self.assertIn("cumprimentou", g.summarize(p)["relevant_facts"])
-                self.assertEqual(len(requests), 6)
+                self.assertEqual(len(requests), 7)
+                self.assertIn("Guias obrigatórios ausentes", requests[1]["messages"][-1]["content"])
+                # A persistent planner failure is an explicit error, never a description-only export.
+                failed = mod.Generator("fake", "fake", request=lambda **kw: json.dumps({
+                    "action_guide": "Mary sorri.", "thought_guide": "Sem pensamento", "speech_guide": ""
+                }), director=evaluate)
+                with self.assertRaisesRegex(ValueError, "Planejamento incompleto"):
+                    failed.plan(p)
 
 
 if __name__ == "__main__":
