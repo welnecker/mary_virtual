@@ -35,6 +35,7 @@ def new_project():
     return {"schema": 1, "script": "", "route": "principal", "order": 1,
             "context": dict.fromkeys(CONTEXT_FIELDS, ""), "controls": {"interaction_mode": "automatico"},
             "include_memory": {"permanent_memory": True, "physical_memory": True},
+            "required_channels": dict.fromkeys(CHANNELS, True),
             "brief": "", "plan": None, "parts": dict.fromkeys(CHANNELS, ""),
             "line_id": uuid4().hex, "history": [], "variants": [], "review": None,
             "next_context": None, "versions": []}
@@ -54,7 +55,26 @@ def effective_context(p):
 
 def input_digest(p):
     return digest({**{k: p[k] for k in ("script", "route", "order", "line_id", "controls", "brief")},
-                   "context": effective_context(p)})
+                   "context": effective_context(p), "required_channels": required_channels(p)})
+
+
+def required_channels(p):
+    # Old projects inherit the safe default: all three channels.
+    return {k: bool(p.get("required_channels", {}).get(k, True)) for k in CHANNELS}
+
+
+def validate_parts(p):
+    enabled = required_channels(p)
+    if not any(enabled.values()):
+        raise ValueError("Ative pelo menos um segmento.")
+    names = {"action": "descrição", "thought": "pensamento", "speech": "falas"}
+    for k in CHANNELS:
+        text = str(p["parts"].get(k, "")).strip()
+        placeholder = text.casefold().rstrip(".") in {"sem pensamento", "sem descrição", "sem ação", "sem fala", "sem falas", "nenhum", "nenhuma"}
+        if enabled[k] and (not text or placeholder):
+            raise ValueError("Segmento obrigatório ausente: " + names[k] + ".")
+        if not enabled[k] and text:
+            raise ValueError("Segmento desativado deve permanecer vazio: " + names[k] + ".")
 
 
 def candidate_digest(p):
@@ -67,6 +87,10 @@ def check_plan(p):
 
 
 def review_ok(p):
+    try:
+        validate_parts(p)
+    except ValueError:
+        return False
     return bool(p["review"] and p["review"].get("ok") is True
                 and p["review"].get("digest") == candidate_digest(p))
 
@@ -96,6 +120,7 @@ def named_guide(speech):
 
 
 def sheet_row(p):
+    validate_parts(p)
     row = [""] * len(HEADERS)
     row[:6] = [str(p["order"]), p["script"], p["parts"]["action"],
                p["parts"]["thought"] or "Sem pensamento", named_guide(p["parts"]["speech"]),
@@ -146,7 +171,7 @@ def advance(p, next_context):
            for h in p["history"]):
         raise ValueError("Já existe uma linha aprovada com essa identificação.")
     snapshot = {k: deepcopy(p[k]) for k in ("script", "route", "order", "line_id", "brief", "context",
-                                           "controls", "parts", "plan", "review", "include_memory")}
+                                           "controls", "parts", "plan", "review", "include_memory", "required_channels")}
     snapshot["row"] = sheet_row(p)
     p["history"].append(snapshot)
     # Permanent facts and initial scene are not silently overwritten.
@@ -157,6 +182,7 @@ def advance(p, next_context):
     p["brief"] = ""
     p["controls"] = {"interaction_mode": "automatico"}
     p["include_memory"] = {"permanent_memory": False, "physical_memory": False}
+    p["required_channels"] = dict.fromkeys(CHANNELS, True)
     p["plan"] = p["review"] = p["next_context"] = None
     p["parts"] = dict.fromkeys(CHANNELS, "")
     p["versions"] = []
@@ -171,8 +197,9 @@ def restore_project(raw):
     if not isinstance(data, dict) or data.get("schema") != 1:
         raise ValueError("Arquivo de projeto incompatível.")
     required = new_project()
-    if "include_memory" not in data:
-        data["include_memory"] = required["include_memory"]
+    for key in ("include_memory", "required_channels"):
+        if key not in data:
+            data[key] = required[key]
     if not required.keys() <= data.keys():
         raise ValueError("Projeto incompleto.")
     if not isinstance(data["context"], dict) or not CONTEXT_FIELDS.keys() <= data["context"].keys():
