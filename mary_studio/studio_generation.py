@@ -8,7 +8,7 @@ from direct_script import build_isolated_scene_messages, build_direct_writer_pro
 from direct_semantic_director import validate_direct_semantic_turn
 from openrouter_client import chat
 from output_filter import parse_isolated_scene, isolated_scene_issue, parse_mary_components, render_mary_segments
-from studio_core import CHANNELS, input_digest, candidate_digest, check_plan, named_guide, effective_context
+from studio_core import CHANNELS, input_digest, candidate_digest, check_plan, named_guide, effective_context, required_channels, validate_parts
 
 HUMANIZER = """
 HUMANIZAÇÃO — QUALIDADE EXPRESSIVA
@@ -54,22 +54,54 @@ class Generator:
     def plan(self, p):
         if not p["brief"].strip() or not p["script"].strip():
             raise ValueError("Informe roteiro e o que acontece.")
-        body = {"intencao_autoral": p["brief"], "subsídios": effective_context(p), "controles": p["controls"]}
+        enabled = required_channels(p)
+        if not any(enabled.values()):
+            raise ValueError("Ative pelo menos um segmento.")
+        body = {"intencao_autoral": p["brief"], "subsídios": effective_context(p),
+                "controles": p["controls"], "segmentos_obrigatorios": enabled}
         keys = ("action_guide", "thought_guide", "speech_guide")
-        contract = ("Organize a intenção do autor em guias internos, sem escrever a interação final. "
-                    "Retorne somente JSON com action_guide, thought_guide, speech_guide (strings). "
-                    "Descrição e pensamento recebem somente fatos disponíveis antes da fala, nunca seu conteúdo futuro. "
-                    "Use 'Sem pensamento' se não houver pensamento. Para speech_guide, liste cada movimento verbal "
-                    "na ordem autorizada, com uma linha 'Interpretar Nome: intenção'. Não invente movimentos, "
-                    "personagens, acontecimentos ou conteúdo futuro. Se não houver fala, use string vazia. "
-                    "Contexto é subsídio, não nova missão.")
-        guides = _json(self.call([{"role": "system", "content": contract},
-                                  {"role": "user", "content": json.dumps(body, ensure_ascii=False)}],
-                                 "STUDIO_PLAN", temperature=0.3), keys)
-        if guides["speech_guide"] and any(not re.match(r"^Interpretar\s+[^:\n]+:\s*\S", x.strip(), re.I)
-                                         for x in guides["speech_guide"].splitlines() if x.strip()):
-            raise ValueError("Plano verbal sem movimentos nominais válidos.")
-        return {**guides, "input_digest": input_digest(p)}
+        contract = (
+            "Você planeja a produção de uma narrativa humana e fluida, não escreve a interação final. "
+            "Retorne somente JSON com action_guide, thought_guide, speech_guide (strings). "
+            "Por padrão, os três segmentos são obrigatórios, mesmo que a intenção do autor só descreva ação. "
+            "Para cada segmento marcado true, elabore um guia significativo, nunca vazio, nunca 'Sem pensamento' "
+            "ou equivalente. A ausência de instruções sobre pensamento ou diálogos NÃO significa ausência "
+            "desses segmentos. Se o autor não especificar falas, planeje falas naturais dos personagens presentes, "
+            "coerentes com a situação, o objetivo e o estilo, sem criar novos acontecimentos ou revelações. "
+            "Se não especificar pensamento, planeje uma reflexão em primeira pessoa do personagem focal, "
+            "conforme seus sentimentos e conhecimentos anteriores à fala. "
+            "A descrição é concisa, concreta, sem ornamentação, microgestos ou elementos não autorizados. "
+            "Para speech_guide, liste cada movimento verbal em ordem, com uma linha 'Interpretar Nome: intenção'. "
+            "Para segmentos marcados false, retorne string vazia; para thought_guide desativado, 'Sem pensamento'. "
+            "Não antecipe informações nem acontecimentos futuros. Contexto é subsídio, não nova missão."
+        )
+        messages = [{"role": "system", "content": contract},
+                    {"role": "user", "content": json.dumps(body, ensure_ascii=False)}]
+        for attempt in range(2):
+            try:
+                guides = _json(self.call(messages, "STUDIO_PLAN", temperature=0.3), keys)
+                invalid = []
+                for channel, key in zip(CHANNELS, keys):
+                    if not enabled[channel]:
+                        guides[key] = "Sem pensamento" if channel == "thought" else ""
+                        continue
+                    value = guides[key]
+                    if not value or value.casefold().rstrip(".") in {
+                        "sem pensamento", "sem descrição", "sem ação", "sem fala", "sem falas", "nenhum", "nenhuma"
+                    }:
+                        invalid.append(key)
+                if invalid:
+                    raise ValueError("Guias obrigatórios ausentes: " + ", ".join(invalid))
+                if enabled["speech"] and any(not re.match(r"^Interpretar\s+[^:\n]+:\s*\S", x.strip(), re.I)
+                                           for x in guides["speech_guide"].splitlines() if x.strip()):
+                    raise ValueError("Plano verbal sem movimentos nominais válidos.")
+                return {**guides, "input_digest": input_digest(p)}
+            except ValueError as exc:
+                if attempt:
+                    raise ValueError("Planejamento incompleto. " + str(exc)) from exc
+                messages.append({"role": "user", "content": "Corrija o plano anterior: " + str(exc) +
+                                 ". Complete todos os segmentos marcados true; retorne o JSON completo."})
+
 
     def row(self, p):
         check_plan(p)
@@ -87,22 +119,29 @@ class Generator:
                 "revisar_somente": list(targets), "canais_imutaveis": frozen,
                 "versao_anterior": {k: p["parts"][k] for k in targets},
                 "orientacao": feedback}, ensure_ascii=False)})
-        disabled = row["thought_guide"].casefold() == "sem pensamento"
-        if disabled and targets == ("thought",):
-            return {"thought": ""}
+        enabled = required_channels(p)
+        disabled = not enabled["thought"]
+        active = tuple(k for k in targets if enabled[k])
+        if not active:
+            return {k: "" for k in targets}
+        messages.append({"role": "system", "content": "Produza conteúdo final para os canais obrigatórios: "
+                         + ", ".join(active) + ". Não omita um canal solicitado; não gere canais desativados."
+                         + (" [AÇÃO] pode ficar vazio nesta interação." if not enabled["action"] else "")})
         raw = self.call(messages, "REDACTOR_SCENE", 900)
         parts = parse_isolated_scene(raw, thought_disabled=disabled)
-        issue = isolated_scene_issue(parts, action_required="action" in targets and bool(row["action_guide"]))
+        issue = isolated_scene_issue(parts, action_required="action" in active)
         if issue:
             raise ValueError(issue)
-        if "thought" in targets and not disabled and row["thought_guide"] and not parts["thought"]:
+        if "thought" in active and not parts["thought"]:
             raise ValueError("Pensamento solicitado mas ausente.")
-        return {k: parts[k] for k in targets}
+        return {k: parts[k] if enabled[k] else "" for k in targets}
 
     def speech(self, p, feedback=""):
         row = self.row(p)
-        if not row["speech_guide"]:
+        if not required_channels(p)["speech"]:
             return ""
+        if not row["speech_guide"]:
+            raise ValueError("Plano obrigatório de falas ausente. Gere novamente a interação.")
         prompt = build_direct_writer_prompt(row=row, user_text="", speech_only=True)
         scene = render_mary_segments((k, p["parts"][k]) for k in ("action", "thought"))
         msgs = [{"role": "system", "content": HUMANIZER + "\n" + prompt},
@@ -121,6 +160,7 @@ class Generator:
     def review(self, p):
         row = self.row(p)
         parts = p["parts"]
+        validate_parts(p)
         named_guide(parts["speech"])
         result = self.director(api_key=self.api_key, model=self.director_model, fallback_model=self.fallback,
                               row=row, interpretation={}, mary_text=parts["speech"],
